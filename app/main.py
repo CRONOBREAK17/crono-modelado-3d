@@ -15,8 +15,6 @@ from pathlib import Path
 import httpx
 from PySide6.QtCore import QSettings, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QIcon, QPixmap
-from PySide6.QtWebEngineCore import QWebEngineSettings
-from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
@@ -373,6 +371,12 @@ class MainWindow(QMainWindow):
         self.btn_req.setChecked(name == "req")
         self.btn_studio.setChecked(name != "req")
 
+    def _on_viewer_crashed(self, code: int):
+        self.statusBar().showMessage("El visor 3D se cerró (controlador de vídeo); la app sigue bien.", 10000)
+        if self.view.crash_count <= 2:
+            # Reabrir solo, sin volver a cargar el modelo que lo tumbó.
+            QTimer.singleShot(1500, lambda: self.view.restart())
+
     def show_claude_connect(self):
         from app.claude_connect import ConnectDialog
 
@@ -408,7 +412,8 @@ class MainWindow(QMainWindow):
     def _viewer_theme(self):
         p = palette(self.theme_name)
         js = json.dumps({k: p[k] for k in ("viewer_bg", "grid1", "grid2", "accent", "accent2", "text")})
-        self.view.page().runJavaScript(f"window.setTheme && window.setTheme({js})")
+        self.view.set_background(QColor(p["viewer_bg"]))
+        self.view.run_js(f"window.setTheme && window.setTheme({js})")
 
     def _ui_tick(self):
         n, prog = self.dl.summary()
@@ -448,11 +453,12 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self._page(self._tab_export(), *TAB_INFO["export"]), "Exportar")
 
         # Centro: visor
-        self.view = QWebEngineView()
-        s = self.view.settings()
-        s.setAttribute(QWebEngineSettings.WebGLEnabled, True)
-        s.setAttribute(QWebEngineSettings.Accelerated2dCanvasEnabled, True)
-        self.view.page().setBackgroundColor(QColor(palette(self.theme_name)["viewer_bg"]))
+        # El visor corre en otro proceso: si el controlador de vídeo falla, la app no se cierra.
+        from app.viewer_host import RemoteViewer
+
+        self.view = RemoteViewer()
+        self.view.set_background(QColor(palette(self.theme_name)["viewer_bg"]))
+        self.view.crashed.connect(self._on_viewer_crashed)
         self.view.loadFinished.connect(lambda ok: ok and (self._viewer_theme(), self._resend_busy()))
         self.view.setHtml("<body style='background:transparent;color:#8f88c2;font:14px Segoe UI;"
                           "display:flex;align-items:center;justify-content:center;height:95vh'>"
@@ -1147,7 +1153,7 @@ class MainWindow(QMainWindow):
                      "queued": max(0, len(active) - 1)}
         if state != self._busy_state:
             self._busy_state = state
-            self.view.page().runJavaScript(f"window.setBusy && window.setBusy({json.dumps(state)})")
+            self.view.run_js(f"window.setBusy && window.setBusy({json.dumps(state)})")
 
     def _on_job_finished(self, job: dict):
         if job["id"] in self.pending_downloads:
@@ -1229,7 +1235,7 @@ class MainWindow(QMainWindow):
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(DATA_DIR / "jobs" / it.data(Qt.UserRole))))
 
     def _viewer_load(self, url: str):
-        self.view.page().runJavaScript(f"window.loadModel && window.loadModel({json.dumps(url)})")
+        self.view.run_js(f"window.loadModel && window.loadModel({json.dumps(url)})")
 
     def closeEvent(self, e):
         self.poller.stop()
@@ -1243,6 +1249,7 @@ class MainWindow(QMainWindow):
             return
         for t in active:
             self.dl.pause(t.comp.id) if t.comp.kind != "env" else self.dl.cancel(t.comp.id)
+        self.view.shutdown()
         self._stop_local_server()
         super().closeEvent(e)
 

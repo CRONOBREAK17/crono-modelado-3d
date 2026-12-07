@@ -93,7 +93,7 @@ def image_to_3d(ctx, params: dict) -> None:
         clean = cm.remove_background(image, ctx.dir / "input_rgba.png")
         ctx.add_output("image", clean)
         ctx.progress(0.15, "Cargando TripoSR en CPU (la primera vez tarda más)")
-        cm.triposr(clean, out, resolution=int(params.get("cpu_resolution", 256)),
+        cm.triposr(clean, out, resolution=int(params.get("cpu_resolution") or params.get("octree_resolution") or 256),
                    texture_size=int(params.get("texture_resolution", 1024)), progress=ctx.progress)
         finish_mesh(ctx, out)
         ctx.progress(1.0, "Listo (CPU, TripoSR)")

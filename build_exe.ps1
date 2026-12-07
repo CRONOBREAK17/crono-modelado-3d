@@ -45,6 +45,7 @@ if (Test-Path $UserData) {
     --collect-data trimesh `
     --hidden-import app.mcp_server `
     --hidden-import app.claude_connect `
+    --hidden-import app.viewer_host `
     --collect-submodules mcp.server `
     --exclude-module tkinter `
     --exclude-module matplotlib `
