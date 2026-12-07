@@ -1,0 +1,10 @@
+# Servidor (entorno de IA, sin interfaz)
+fastapi
+uvicorn[standard]
+python-multipart
+httpx
+trimesh
+numpy
+pillow
+scipy
+fast-simplification

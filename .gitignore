@@ -1,0 +1,20 @@
+# Entornos y dependencias pesadas (se instalan con setup_*.ps1)
+.venv/
+.venv_cpu/
+.venv_unirig/
+vendor/
+models/
+tools/
+
+# Compilación
+build/
+dist/
+*.spec
+
+# Datos del usuario
+data/
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/

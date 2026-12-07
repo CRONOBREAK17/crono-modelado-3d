@@ -1,0 +1,13 @@
+# Base: UI + servidor + modo simulado (funciona sin GPU)
+fastapi
+uvicorn[standard]
+python-multipart
+httpx
+trimesh
+numpy
+pillow
+scipy
+fast-simplification
+PySide6
+pytest
+mcp

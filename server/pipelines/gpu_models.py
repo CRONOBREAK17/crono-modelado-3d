@@ -1,0 +1,176 @@
+"""Adaptadores a los modelos reales (sólo PC con GPU NVIDIA).
+
+Cada adaptador importa sus dependencias dentro de la función, así el
+servidor arranca aunque falten. Los repos de los modelos se clonan en
+`vendor/` con setup_gpu.ps1.
+
+Las firmas de las APIs siguen los README oficiales; se marcan con
+"VALIDAR" los puntos que hay que confirmar en la primera corrida real.
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+from .. import config
+from ..gpu import free_vram
+
+VENDOR = config.ROOT / "vendor"
+
+# Modelo cargado actualmente (sólo uno a la vez para caber en 12 GB).
+_CACHE: dict[str, object] = {}
+
+
+def _use_vendor(name: str) -> None:
+    path = VENDOR / name
+    if not path.exists():
+        raise RuntimeError(
+            f"No encuentro {path}. Ejecuta setup_gpu.ps1 en la PC con la RTX para clonar los modelos."
+        )
+    if str(path) not in sys.path:
+        sys.path.insert(0, str(path))
+
+
+def _get(key: str, loader):
+    if key not in _CACHE:
+        # Descarga cualquier otro modelo antes de cargar uno nuevo.
+        _CACHE.clear()
+        free_vram()
+        _CACHE[key] = loader()
+    return _CACHE[key]
+
+
+def unload_all() -> None:
+    _CACHE.clear()
+    free_vram()
+
+
+# --------------------------------------------------------------------- fondo
+def remove_background(image_path: Path, out_path: Path) -> Path:
+    from PIL import Image
+
+    img = Image.open(image_path)
+    if img.mode == "RGBA" and img.getextrema()[3][0] < 250:
+        img.save(out_path)
+        return out_path
+    from rembg import remove  # type: ignore
+
+    remove(img.convert("RGB")).save(out_path)
+    return out_path
+
+
+# --------------------------------------------------------- Hunyuan3D forma
+def hunyuan_shape(image_path: Path, out_path: Path, variant: str = "2.1",
+                  steps: int = 30, octree_resolution: int = 256, seed: int = 1234) -> Path:
+    import torch  # type: ignore
+    from PIL import Image
+
+    image = Image.open(image_path).convert("RGBA")
+    if variant == "2.1":
+        _use_vendor("Hunyuan3D-2.1")
+        _use_vendor("Hunyuan3D-2.1/hy3dshape")
+
+        def load():
+            from hy3dshape.pipelines import Hunyuan3DDiTFlowMatchingPipeline  # type: ignore
+
+            return Hunyuan3DDiTFlowMatchingPipeline.from_pretrained("tencent/Hunyuan3D-2.1")
+
+        pipe = _get("hy21_shape", load)
+    else:  # "2mini": ~6 GB, más rápido
+        _use_vendor("Hunyuan3D-2")
+
+        def load():
+            from hy3dgen.shapegen import Hunyuan3DDiTFlowMatchingPipeline  # type: ignore
+
+            return Hunyuan3DDiTFlowMatchingPipeline.from_pretrained(
+                "tencent/Hunyuan3D-2mini", subfolder="hunyuan3d-dit-v2-mini", use_safetensors=True
+            )
+
+        pipe = _get("hy2mini_shape", load)
+
+    generator = torch.Generator(device="cuda").manual_seed(seed)
+    mesh = pipe(
+        image=image,
+        num_inference_steps=steps,
+        octree_resolution=octree_resolution,
+        generator=generator,
+    )[0]
+    mesh.export(str(out_path))
+    return out_path
+
+
+# ------------------------------------------------------- Hunyuan3D textura
+def hunyuan_paint(mesh_path: Path, image_path: Path, out_path: Path) -> Path:
+    """Textura con Hunyuan3D-2 paint + offload a CPU (la 2.1 pide ~21 GB)."""
+    from PIL import Image
+
+    _use_vendor("Hunyuan3D-2")
+
+    def load():
+        from hy3dgen.texgen import Hunyuan3DPaintPipeline  # type: ignore
+
+        pipe = Hunyuan3DPaintPipeline.from_pretrained("tencent/Hunyuan3D-2")
+        if config.LOW_VRAM and hasattr(pipe, "enable_model_cpu_offload"):
+            pipe.enable_model_cpu_offload()  # VALIDAR: nombre en la versión clonada
+        return pipe
+
+    import trimesh
+
+    pipe = _get("hy2_paint", load)
+    mesh = trimesh.load(str(mesh_path), force="mesh")
+    textured = pipe(mesh, image=Image.open(image_path).convert("RGBA"))
+    textured.export(str(out_path))
+    return out_path
+
+
+# ---------------------------------------------------------- Stable Fast 3D
+def sf3d(image_path: Path, out_path: Path, texture_resolution: int = 1024) -> Path:
+    """Vista previa rápida con textura (~6 GB). Requiere aceptar la licencia en HF."""
+    import torch  # type: ignore
+    from PIL import Image
+
+    _use_vendor("stable-fast-3d")
+
+    def load():
+        from sf3d.system import SF3D  # type: ignore
+
+        model = SF3D.from_pretrained(
+            config.local_model("stabilityai/stable-fast-3d"), config_name="config.yaml",
+            weight_name="model.safetensors",
+        )
+        return model.to("cuda").eval()
+
+    model = _get("sf3d", load)
+    from sf3d.utils import resize_foreground  # type: ignore
+
+    image = resize_foreground(Image.open(image_path).convert("RGBA"), 0.85)
+    with torch.no_grad(), torch.autocast(device_type="cuda", dtype=torch.float16):
+        mesh, _ = model.run_image(image, bake_resolution=texture_resolution, remesh="none")
+    mesh.export(str(out_path), include_normals=True)
+    return out_path
+
+
+# ----------------------------------------------------------- texto a imagen
+def text_to_image(prompt: str, out_path: Path, seed: int = 1234) -> Path:
+    import torch  # type: ignore
+
+    def load():
+        from diffusers import AutoPipelineForText2Image  # type: ignore
+
+        pipe = AutoPipelineForText2Image.from_pretrained(
+            config.local_model("stabilityai/sdxl-turbo"), torch_dtype=torch.float16, variant="fp16"
+        )
+        return pipe.to("cuda")
+
+    pipe = _get("sdxl_turbo", load)
+    full_prompt = (
+        f"{prompt}, single object, centered, full view, 3D game asset render, "
+        "plain white background, soft studio lighting, high detail"
+    )
+    generator = torch.Generator(device="cuda").manual_seed(seed)
+    image = pipe(
+        prompt=full_prompt, num_inference_steps=4, guidance_scale=0.0,
+        width=768, height=768, generator=generator,
+    ).images[0]
+    image.save(out_path)
+    return out_path

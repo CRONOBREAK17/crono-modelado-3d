@@ -1,0 +1,481 @@
+"""Registro de trabajos: cada función recibe (ctx, params).
+
+Parámetros comunes:
+  input   -> nombre de archivo subido dentro de la carpeta del trabajo
+  source  -> "<job_id>/<salida>" para encadenar con el resultado de otro trabajo
+  engine  -> "auto" | "mock" | motor concreto
+"""
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+import trimesh
+
+from .. import blender_ops, config
+from ..gpu import gpu_info
+from ..meshio_utils import load_mesh, save_glb, stats
+from . import mock
+
+
+# ---------------------------------------------------------------- helpers
+def use_cpu_ai(engine: str, need_text: bool = False) -> bool:
+    """IA real sin GPU (TripoSR / SD-Turbo en CPU). Lento, pero sirve para probar en una laptop.
+
+    "auto" sólo la usa si los pesos ya están descargados; "triposr" la fuerza (descarga si falta).
+    """
+    if engine == "mock" or config.BACKEND_MODE == "mock":
+        return False
+    from . import cpu_models as cm
+
+    if not cm.available():
+        if engine == "triposr":
+            raise RuntimeError("Falta el motor CPU. Instálalo en Requisitos («Motor de IA sin GPU»).")
+        return False
+    if engine == "triposr":
+        return True
+    return engine == "auto" and cm.weights_ready() and (not need_text or cm.turbo_ready())
+
+
+def use_gpu(engine: str) -> bool:
+    if engine == "mock" or config.BACKEND_MODE == "mock":
+        return False
+    has_cuda = gpu_info().get("cuda", False)
+    if config.BACKEND_MODE == "gpu" and not has_cuda:
+        raise RuntimeError("CRONO3D_BACKEND=gpu pero no hay CUDA disponible")
+    return has_cuda
+
+
+def resolve_input(ctx, params: dict, key: str = "input", source_key: str = "source",
+                  required: bool = True) -> Path | None:
+    if params.get(key):
+        p = ctx.dir / params[key]
+        if not p.exists():
+            raise FileNotFoundError(f"No existe el archivo subido {params[key]}")
+        return p
+    if params.get(source_key):
+        job_id, _, out_name = str(params[source_key]).partition("/")
+        meta = config.JOBS_DIR / job_id / "job.json"
+        if not meta.exists():
+            raise FileNotFoundError(f"No existe el trabajo {job_id}")
+        import json
+
+        outputs = json.loads(meta.read_text(encoding="utf-8")).get("outputs", {})
+        rel = outputs.get(out_name or "mesh") or outputs.get("mesh")
+        if not rel:
+            raise FileNotFoundError(f"El trabajo {job_id} no tiene la salida '{out_name}'")
+        return config.JOBS_DIR / rel
+    if required:
+        raise ValueError(f"Falta '{key}' o '{source_key}'")
+    return None
+
+
+def finish_mesh(ctx, path: Path, name: str = "mesh") -> None:
+    ctx.add_output(name, path)
+    try:
+        ctx.job.params.setdefault("_stats", {})[name] = stats(load_mesh(path))
+    except Exception:
+        pass
+
+
+# ------------------------------------------------------------- imagen→3D
+def image_to_3d(ctx, params: dict) -> None:
+    image = resolve_input(ctx, params, source_key="source_image")
+    engine = params.get("engine", "auto")
+    out = ctx.dir / "model.glb"
+
+    if engine != "triposr" and not use_gpu(engine) and use_cpu_ai(engine):
+        engine = "triposr"
+    if engine == "triposr" and use_cpu_ai(engine):
+        from . import cpu_models as cm
+
+        ctx.progress(0.05, "Quitando fondo (CPU)")
+        clean = cm.remove_background(image, ctx.dir / "input_rgba.png")
+        ctx.add_output("image", clean)
+        ctx.progress(0.15, "Cargando TripoSR en CPU (la primera vez tarda más)")
+        cm.triposr(clean, out, resolution=int(params.get("cpu_resolution", 256)),
+                   texture_size=int(params.get("texture_resolution", 1024)), progress=ctx.progress)
+        finish_mesh(ctx, out)
+        ctx.progress(1.0, "Listo (CPU, TripoSR)")
+        return
+
+    if not use_gpu(engine):
+        ctx.progress(0.2, "Modo simulado: generando relieve desde la silueta (sin IA)")
+        save_glb(mock.image_relief(image), out)
+        finish_mesh(ctx, out)
+        ctx.progress(1.0, "Listo (simulado)")
+        return
+
+    from . import gpu_models as gm
+
+    ctx.progress(0.05, "Quitando fondo")
+    clean = gm.remove_background(image, ctx.dir / "input_rgba.png")
+    ctx.add_output("image", clean)
+
+    if engine in ("auto", "hunyuan21", "hunyuan2mini"):
+        variant = "2mini" if engine == "hunyuan2mini" else "2.1"
+        ctx.progress(0.15, f"Generando forma con Hunyuan3D {variant}")
+        shape = gm.hunyuan_shape(
+            clean, ctx.dir / "shape.glb", variant=variant,
+            steps=int(params.get("steps", 30)),
+            octree_resolution=int(params.get("octree_resolution", 256)),
+            seed=int(params.get("seed", 1234)),
+        )
+        finish_mesh(ctx, shape, "shape")
+        if params.get("texture", True):
+            ctx.progress(0.6, "Texturizando (Hunyuan3D paint, con descarga a RAM)")
+            gm.hunyuan_paint(shape, clean, out)
+        else:
+            shutil.copy(shape, out)
+    elif engine == "sf3d":
+        ctx.progress(0.2, "Generando con Stable Fast 3D")
+        gm.sf3d(clean, out, int(params.get("texture_resolution", 1024)))
+    else:
+        raise ValueError(f"Motor desconocido: {engine}")
+
+    finish_mesh(ctx, out)
+    ctx.progress(1.0, "Listo")
+
+
+# --------------------------------------------------------------- texto→3D
+def text_to_3d(ctx, params: dict) -> None:
+    prompt = (params.get("prompt") or "").strip()
+    if not prompt:
+        raise ValueError("Escribe una descripción")
+    engine = params.get("engine", "auto")
+
+    cpu_engine = engine if engine == "triposr" else params.get("shape_engine", "auto")
+    if not use_gpu(engine) and (engine == "triposr" or use_cpu_ai(cpu_engine, need_text=True)):
+        from . import cpu_models as cm
+
+        if engine == "triposr" and not cm.available():
+            use_cpu_ai("triposr")  # lanza el error claro
+        ctx.progress(0.03, "Generando imagen de referencia (SD-Turbo en CPU)")
+        img = cm.text_to_image(prompt, ctx.dir / "concept.png", seed=int(params.get("seed", 1234)))
+        ctx.add_output("concept", img)
+        cm.unload_all()
+        image_to_3d(ctx, {**params, "input": img.name, "engine": "triposr"})
+        return
+
+    if not use_gpu(engine):
+        ctx.progress(0.3, "Modo simulado: primitiva según palabras clave (sin IA)")
+        out = save_glb(mock.text_primitive(prompt), ctx.dir / "model.glb")
+        finish_mesh(ctx, out)
+        ctx.progress(1.0, "Listo (simulado)")
+        return
+
+    from . import gpu_models as gm
+
+    ctx.progress(0.05, "Generando imagen de referencia (SDXL-Turbo)")
+    img = gm.text_to_image(prompt, ctx.dir / "concept.png", seed=int(params.get("seed", 1234)))
+    ctx.add_output("image", img)
+    gm.unload_all()
+    params = {**params, "input": img.name, "engine": params.get("shape_engine", "auto")}
+    image_to_3d(ctx, params)
+
+
+# ---------------------------------------------------------------- textura
+def texture(ctx, params: dict) -> None:
+    mesh_path = resolve_input(ctx, params)
+    image = resolve_input(ctx, params, key="image", source_key="source_image")
+    out = ctx.dir / "textured.glb"
+    if not use_gpu(params.get("engine", "auto")):
+        ctx.progress(0.3, "Modo simulado: proyección frontal de la imagen")
+        save_glb(mock.fake_texture(load_mesh(mesh_path), image), out)
+    else:
+        from . import gpu_models as gm
+
+        ctx.progress(0.1, "Quitando fondo")
+        clean = gm.remove_background(image, ctx.dir / "ref_rgba.png")
+        ctx.progress(0.2, "Texturizando con Hunyuan3D paint")
+        gm.hunyuan_paint(mesh_path, clean, out)
+    finish_mesh(ctx, out)
+    ctx.progress(1.0, "Listo")
+
+
+# ----------------------------------------------------------------- remesh
+def remesh(ctx, params: dict) -> None:
+    mesh_path = resolve_input(ctx, params)
+    mode = params.get("mode", "decimate")
+    target = int(params.get("target_faces", 10000))
+    out = ctx.dir / "remeshed.glb"
+
+    if mode == "quad":
+        ctx.progress(0.1, "Retopología a quads con QuadriFlow (Blender)")
+        blender_ops.run("quad_remesh.py", {"input": str(mesh_path), "output": str(out),
+                                           "target_faces": target,
+                                           "symmetry": bool(params.get("symmetry", False))})
+    else:
+        ctx.progress(0.2, f"Reduciendo a ~{target} triángulos")
+        mesh = load_mesh(mesh_path)
+        if len(mesh.faces) > target:
+            ratio = 1.0 - target / len(mesh.faces)
+            mesh = mesh.simplify_quadric_decimation(percent=ratio)
+        save_glb(mesh, out)
+    finish_mesh(ctx, out)
+    ctx.progress(1.0, "Listo")
+
+
+# -------------------------------------------------------------------- rig
+ANIM_CLIPS = ("idle", "walk", "run", "jump", "climb", "swim", "fly", "crawl", "flex")
+SPECIES = ("auto", "humanoid", "quadruped", "bird", "snake", "fish", "spider", "insect", "dragon", "generic")
+
+
+def rig(ctx, params: dict) -> None:
+    """method: "template" (Blender, plantillas ajustadas a la forma) | "unirig" (IA, GPU).
+    species: auto | humanoid | quadruped | bird | snake | fish | spider | insect | dragon | generic.
+    animations: clips de prueba (idle, walk, run, jump, climb, swim, fly, crawl, flex)."""
+    mesh_path = resolve_input(ctx, params)
+    method = params.get("method", "humanoid")
+    target = params.get("target", "ue5")
+    clips = [a for a in (params.get("animations") or []) if a in ANIM_CLIPS]
+    out = ctx.dir / "rigged.glb"
+    fbx = ctx.dir / "rigged.fbx"
+
+    if method == "unirig":
+        if not use_gpu(params.get("engine", "auto")):
+            raise RuntimeError("UniRig necesita una GPU NVIDIA con CUDA. En esta PC usa las plantillas (Automático, Cuadrúpedo, Ave…).")
+        from . import gpu_models as gm
+        from . import unirig
+
+        gm.unload_all()  # UniRig corre en otro proceso y necesita la VRAM libre
+        raw = ctx.dir / "unirig_raw.glb"
+        unirig.rig(ctx, mesh_path, raw, seed=int(params.get("seed", 12345)))
+        if blender_ops.available():
+            ctx.progress(0.9, "Añadiendo animaciones de prueba y FBX (Blender)" if clips else "Creando FBX (Blender)")
+            res = blender_ops.run("animate.py", {"input": str(raw), "output": str(out), "fbx_output": str(fbx),
+                                                 "target": target, "animations": clips or ["flex"]})
+            ctx.add_output("fbx", fbx)
+            msg = f"Listo: {res.get('bones')} huesos (UniRig), clips: {', '.join(res.get('clips') or []) or 'ninguno'}"
+        else:
+            shutil.copy(raw, out)
+            msg = "Listo (UniRig). Instala Blender para el FBX y las animaciones de prueba"
+        finish_mesh(ctx, out)
+        ctx.progress(1.0, msg)
+        return
+
+    species = params.get("species") or ("humanoid" if method == "humanoid" else "auto")
+    if species not in SPECIES:
+        raise ValueError(f"Tipo de esqueleto desconocido: {species}")
+    what = "detectando el tipo de criatura" if species == "auto" else "ajustando la plantilla"
+    ctx.progress(0.1, f"Creando esqueleto ({what}), pesos y {len(clips)} animaciones (Blender)")
+    res = blender_ops.run("rig_creature.py", {
+        "input": str(mesh_path), "output": str(out), "fbx_output": str(fbx), "target": target,
+        "species": species, "flip": bool(params.get("flip")), "animations": clips,
+    })
+    ctx.job.params["_species"] = res.get("species")
+    finish_mesh(ctx, out)
+    ctx.add_output("fbx", fbx)
+    extra = f", clips: {', '.join(res['clips'])}" if res.get("clips") else ""
+    ctx.progress(1.0, f"Listo: {res.get('species_label')} · {res.get('bones')} huesos{extra}")
+
+
+# --------------------------------------------------------------- exportar
+def export(ctx, params: dict) -> None:
+    mesh_path = resolve_input(ctx, params)
+    formats = params.get("formats") or ["glb", "obj", "fbx"]
+    target = params.get("target", "ue5")
+    name = "".join(ch for ch in params.get("name", "modelo") if ch.isalnum() or ch in "-_") or "modelo"
+    done = []
+
+    texdir = mesh_path.parent / "textures"
+    maps: dict[str, Path] = {}  # basecolor/normal/roughness/orm -> PNG a calidad completa
+    if texdir.is_dir():
+        dst = ctx.dir / "textures"
+        dst.mkdir(exist_ok=True)
+        for tex in sorted(texdir.glob("T_*.png")):
+            p = dst / f"{name}_{tex.name}"
+            shutil.copy(tex, p)
+            kind = tex.stem.split("_")[1].lower()
+            maps[kind] = p
+            ctx.add_output(f"tex_{kind}", p)
+        done.append("texturas PNG")
+    if "glb" in formats:
+        p = ctx.dir / f"{name}.glb"
+        shutil.copy(mesh_path, p)
+        ctx.add_output("glb", p)
+        done.append("GLB")
+    if "obj" in formats:
+        ctx.progress(0.3, "Exportando OBJ")
+        objdir = ctx.dir / "obj"
+        objdir.mkdir(exist_ok=True)
+        p = objdir / f"{name}.obj"
+        load_mesh(mesh_path).export(str(p), file_type="obj")
+        ctx.add_output("obj", p)
+        # .mtl y texturas que trimesh escribe junto al .obj
+        for i, extra in enumerate(sorted(objdir.iterdir())):
+            if extra != p:
+                ctx.add_output(f"obj_extra{i}", extra)
+        done.append("OBJ")
+    if "fbx" in formats:
+        ctx.progress(0.6, f"Exportando FBX para {target.upper()} (Blender)")
+        p = ctx.dir / f"{name}.fbx"
+        blender_ops.run("export_fbx.py", {"input": str(mesh_path), "output": str(p), "target": target})
+        ctx.add_output("fbx", p)
+        done.append("FBX")
+    if "blend" in formats:
+        ctx.progress(0.75, "Guardando .blend con texturas empaquetadas (Blender)")
+        p = ctx.dir / f"{name}.blend"
+        blender_ops.run("export_blend.py", {
+            "input": str(mesh_path), "output": str(p), "name": name,
+            "textures": {k: str(v) for k, v in maps.items()},
+        })
+        ctx.add_output("blend", p)
+        done.append(".blend")
+    if "ue5" in formats:
+        ctx.progress(0.85, "Armando paquete para Unreal Engine 5")
+        ue5_package(ctx, mesh_path, name, maps)
+        done.append("paquete UE5")
+    ctx.progress(1.0, "Exportado: " + ", ".join(done))
+
+
+UE5_TEMPLATE = config.ROOT / "server" / "templates" / "ue5_import.py.tmpl"
+
+
+def ue5_package(ctx, mesh_path: Path, name: str, maps: dict) -> Path:
+    """Carpeta con malla + texturas + script que las importa y arma el material en UE5.
+
+    Con Blender la malla va en FBX (escala y ejes de UE5, sin texturas incrustadas para no
+    duplicarlas). Sin Blender va el GLB, que UE5 importa directo (Interchange).
+    """
+    pkg = ctx.dir / "ue5"
+    pkg.mkdir(exist_ok=True)
+    if blender_ops.available():
+        mesh = pkg / f"{name}.fbx"
+        blender_ops.run("export_fbx.py", {"input": str(mesh_path), "output": str(mesh),
+                                          "target": "ue5", "embed": False})
+    else:
+        mesh = pkg / f"{name}.glb"
+        shutil.copy(mesh_path, mesh)
+    ctx.add_output("ue5_mesh", mesh)
+    for kind in ("basecolor", "normal", "orm"):
+        if kind in maps:
+            p = pkg / maps[kind].name
+            shutil.copy(maps[kind], p)
+            ctx.add_output(f"ue5_tex_{kind}", p)
+    script = pkg / f"importar_{name}_ue5.py"
+    script.write_text(UE5_TEMPLATE.read_text(encoding="utf-8").replace("__NAME__", name), encoding="utf-8")
+    ctx.add_output("ue5_script", script)
+    return pkg
+
+
+# -------------------------------------------------------- mejorar textura
+def texture_upscale(ctx, params: dict) -> None:
+    from . import texture_up
+
+    mesh_path = resolve_input(ctx, params)
+    out = texture_up.run(ctx, mesh_path, params, use_gpu(params.get("engine", "auto")))
+    finish_mesh(ctx, out)
+    size = ctx.job.params.get("_texture_size", ["?", "?"])
+    ctx.progress(1.0, f"Textura {size[0]}×{size[1]} con {ctx.job.params.get('_texture_method')}")
+
+
+# ------------------------------------------------------- low → high poly
+def upres(ctx, params: dict) -> None:
+    """Sube un low poly a high poly y, si se pide, hornea el detalle de vuelta al low poly."""
+    from . import highpoly as up
+
+    low_path = resolve_input(ctx, params)
+    low = load_mesh(low_path)
+    mode = params.get("mode", "detail")
+    target = up.faces_for(params.get("target_faces", "x16"), len(low.faces))
+    high_path = ctx.dir / "high.glb"
+
+    if mode == "ai":
+        if not use_gpu(params.get("engine", "auto")):
+            raise RuntimeError("Regenerar con IA necesita la GPU NVIDIA. Sin GPU usa el modo "
+                               "\"Subdividir y detallar\".")
+        image = up.find_reference_image(params.get("source"))
+        if image is None:
+            raise RuntimeError("No encontré la imagen con la que se generó este modelo. Usa el modo "
+                               "\"Subdividir y detallar\" o genera desde Imagen → 3D.")
+        from . import gpu_models as gm
+
+        ctx.progress(0.05, "Preparando la imagen de referencia")
+        clean = gm.remove_background(image, ctx.dir / "ref_rgba.png")
+        octree = int(params.get("octree_resolution", 384))
+        ctx.progress(0.12, f"Regenerando la forma a resolución {octree} (Hunyuan3D 2.1)")
+        shape = gm.hunyuan_shape(clean, ctx.dir / "high_shape.glb", variant="2.1",
+                                 steps=int(params.get("steps", 50)), octree_resolution=octree,
+                                 seed=int(params.get("seed", 1234)))
+        if params.get("texture", True):
+            gm.unload_all()
+            ctx.progress(0.55, "Texturizando el high poly")
+            gm.hunyuan_paint(shape, clean, high_path)
+        else:
+            shutil.copy(shape, high_path)
+        high = load_mesh(high_path)
+        how = f"IA (octree {octree})"
+    else:
+        high, levels = up.subdivide_detail(
+            low, target, smooth=float(params.get("smooth", 0.3)), detail=float(params.get("detail", 1.0)),
+            progress=ctx.progress)
+        ctx.progress(0.7, f"Guardando high poly ({len(high.faces):,} caras)")
+        high.export(str(high_path), file_type="glb")
+        how = f"subdivisión ×{4 ** levels}"
+    finish_mesh(ctx, high_path)
+
+    if params.get("bake", True):
+        res = int(params.get("bake_resolution", 2048))
+
+        def prog(f, m):
+            ctx.progress(0.75 + 0.22 * f, m)
+
+        nrm, disp, span, cover = up.bake(low, high, res, prog)
+        texdir = ctx.dir / "textures"
+        texdir.mkdir(exist_ok=True)
+        tag = f"{res // 1024}k"
+        np_ = texdir / f"T_NormalBaked_{tag}.png"
+        dp = texdir / f"T_Displacement_{tag}.png"
+        nrm.save(np_, compress_level=3)
+        disp.save(dp)
+        ctx.add_output("tex_normalbaked", np_)
+        ctx.add_output("tex_displacement", dp)
+        # Low poly con el normal map horneado: el modelo ligero para el juego.
+        uv, material = up._uv_and_material(low)
+        mat = trimesh.visual.material.PBRMaterial(
+            doubleSided=True,
+            baseColorTexture=up._base_image(material),
+            metallicRoughnessTexture=getattr(material, "metallicRoughnessTexture", None),
+            metallicFactor=getattr(material, "metallicFactor", None) if material is not None else 0.0,
+            roughnessFactor=getattr(material, "roughnessFactor", None) if material is not None else 0.8,
+            normalTexture=nrm,
+        )
+        baked = low.copy()
+        baked.visual = trimesh.visual.TextureVisuals(uv=uv, material=mat)
+        low_out = ctx.dir / "low_baked.glb"
+        baked.export(str(low_out), file_type="glb")
+        finish_mesh(ctx, low_out, "low")
+        ctx.job.params["_displacement_scale"] = span
+        ctx.job.params["_bake_coverage"] = round(cover, 3)
+        how += f", horneado {tag} (desplazamiento ±{span:.4f} m)"
+    ctx.progress(1.0, f"High poly: {len(high.faces):,} caras con {how}")
+
+
+# --------------------------------------------------------------- importar
+def import_model(ctx, params: dict) -> None:
+    """Convierte un modelo del disco (GLB/OBJ/FBX/PLY) a GLB para verlo y encadenarlo."""
+    src = resolve_input(ctx, params)
+    out = ctx.dir / "model.glb"
+    if src.suffix.lower() == ".glb":
+        shutil.copy(src, out)
+    elif src.suffix.lower() == ".fbx":
+        ctx.progress(0.3, "Convirtiendo FBX con Blender")
+        blender_ops.run("convert_glb.py", {"input": str(src), "output": str(out)})
+    else:
+        save_glb(load_mesh(src), out)
+    finish_mesh(ctx, out)
+    ctx.progress(1.0, f"Importado {src.name}")
+
+
+RUNNERS = {
+    "import": import_model,
+    "image_to_3d": image_to_3d,
+    "text_to_3d": text_to_3d,
+    "texture": texture,
+    "texture_upscale": texture_upscale,
+    "upres": upres,
+    "remesh": remesh,
+    "rig": rig,
+    "export": export,
+}

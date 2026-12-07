@@ -1,0 +1,213 @@
+"""Modelos de IA que corren SIN GPU (CPU): lentos, pero reales.
+
+Pensado para probar todo el flujo en una laptop sin NVIDIA:
+  - Imagen→3D: TripoSR (VAST-AI + Stability AI, licencia MIT), con textura horneada.
+  - Texto→imagen: SD-Turbo (1 paso, 512 px).
+  - Quitar fondo: rembg (U²-Net en ONNX).
+
+Se instala con setup_cpu.ps1 en .venv_cpu (Python 3.11 + PyTorch para CPU).
+TripoSR usa torchmcubes (extensión compilada); aquí se sustituye por el
+marching cubes de scikit-image para no compilar nada.
+"""
+from __future__ import annotations
+
+import os
+import sys
+import time
+import types
+from pathlib import Path
+
+from .. import config
+
+VENDOR = config.ROOT / "vendor"
+TRIPOSR_REPO = "stabilityai/TripoSR"
+TURBO_REPO = "stabilityai/sd-turbo"
+
+_CACHE: dict[str, object] = {}
+
+
+def _local(repo: str, must: str) -> str:
+    """Carpeta descargada desde Requisitos (models/<repo>) o, si no está, el id de Hugging Face."""
+    d = config.MODELS_DIR / repo
+    return str(d) if (d / must).exists() else repo
+
+
+def weights_ready() -> bool:
+    """Los pesos de TripoSR ya están en disco (descargados desde Requisitos o en la caché de HF)."""
+    if (config.MODELS_DIR / TRIPOSR_REPO / "model.ckpt").exists():
+        return True
+    hub = config.MODELS_DIR / "hf" / "hub" / "models--stabilityai--TripoSR"
+    return any(hub.glob("snapshots/*/model.ckpt"))
+
+
+def turbo_ready() -> bool:
+    if (config.MODELS_DIR / TURBO_REPO / "model_index.json").exists():
+        return True
+    return any((config.MODELS_DIR / "hf" / "hub" / "models--stabilityai--sd-turbo").glob("snapshots/*/model_index.json"))
+
+
+def available() -> bool:
+    """Hay motor de CPU si están torch, el repo de TripoSR y sus dependencias."""
+    if not (VENDOR / "TripoSR" / "tsr").is_dir():
+        return False
+    try:
+        import importlib.util as u
+
+        return all(u.find_spec(m) for m in ("torch", "omegaconf", "einops", "transformers", "skimage"))
+    except Exception:
+        return False
+
+
+def _threads() -> None:
+    import torch
+
+    n = max(1, (os.cpu_count() or 4))
+    torch.set_num_threads(n)
+
+
+def _mc_shim() -> None:
+    """Módulo 'torchmcubes' falso con la misma firma, hecho con scikit-image."""
+    if "torchmcubes" in sys.modules:
+        return
+    import numpy as np
+    import torch
+    from skimage import measure
+
+    def marching_cubes(vol, thresh):
+        v = vol.detach().cpu().numpy().astype(np.float32)
+        verts, faces, _n, _v = measure.marching_cubes(v, level=thresh)
+        # torchmcubes devuelve (x, y, z) = índices al revés que scikit-image.
+        verts = np.ascontiguousarray(verts[:, ::-1])
+        faces = np.ascontiguousarray(faces[:, ::-1])  # mismo sentido de giro que torchmcubes
+        return torch.from_numpy(verts.copy()), torch.from_numpy(faces.astype(np.int64))
+
+    mod = types.ModuleType("torchmcubes")
+    mod.marching_cubes = marching_cubes
+    sys.modules["torchmcubes"] = mod
+
+
+def _env() -> None:
+    os.environ.setdefault("HF_HOME", str(config.MODELS_DIR / "hf"))
+
+
+def _tsr():
+    if "tsr" not in _CACHE:
+        _CACHE.clear()
+        _env()
+        _mc_shim()
+        _threads()
+        path = str(VENDOR / "TripoSR")
+        if path not in sys.path:
+            sys.path.insert(0, path)
+        from tsr.system import TSR  # type: ignore
+
+        model = TSR.from_pretrained(_local(TRIPOSR_REPO, "model.ckpt"), config_name="config.yaml", weight_name="model.ckpt")
+        model.renderer.set_chunk_size(8192)
+        model.to("cpu")
+        _CACHE["tsr"] = model
+    return _CACHE["tsr"]
+
+
+def unload_all() -> None:
+    _CACHE.clear()
+    import gc
+
+    gc.collect()
+
+
+def remove_background(image_path: Path, out_path: Path) -> Path:
+    from PIL import Image
+
+    img = Image.open(image_path)
+    if img.mode == "RGBA" and img.getextrema()[3][0] < 250:
+        img.save(out_path)
+        return out_path
+    os.environ.setdefault("U2NET_HOME", str(config.MODELS_DIR / "rembg"))
+    from rembg import remove  # type: ignore
+
+    remove(img.convert("RGB")).save(out_path)
+    return out_path
+
+
+def _prep(rgba_path: Path, ratio: float = 0.85):
+    """Centra el objeto sobre fondo gris como espera TripoSR."""
+    import numpy as np
+    from PIL import Image
+
+    img = Image.open(rgba_path).convert("RGBA")
+    a = np.asarray(img)
+    ys, xs = np.nonzero(a[..., 3] > 10)
+    if len(xs):
+        img = img.crop((xs.min(), ys.min(), xs.max() + 1, ys.max() + 1))
+    side = int(max(img.size) / ratio)
+    canvas = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+    canvas.paste(img, ((side - img.width) // 2, (side - img.height) // 2))
+    arr = np.asarray(canvas).astype(np.float32) / 255.0
+    rgb = arr[..., :3] * arr[..., 3:4] + 0.5 * (1 - arr[..., 3:4])
+    return Image.fromarray((rgb * 255).astype(np.uint8))
+
+
+def triposr(rgba_path: Path, out_path: Path, resolution: int = 256, texture_size: int = 1024,
+            progress=None) -> Path:
+    """Imagen (con fondo quitado) → GLB texturizado. Unos minutos en CPU."""
+    import numpy as np
+    import torch
+    import trimesh
+    from PIL import Image
+
+    say = progress or (lambda *_: None)
+    t0 = time.time()
+    model = _tsr()
+    img = _prep(rgba_path)
+    say(0.35, "Prediciendo el volumen 3D (TripoSR en CPU)")
+    with torch.no_grad():
+        scene_codes = model([img], device="cpu")
+    say(0.6, f"Extrayendo la malla (rejilla {resolution}³)")
+    with torch.no_grad():
+        mesh = model.extract_mesh(scene_codes, has_vertex_color=False, resolution=resolution)[0]
+
+    say(0.72, f"Desplegando UV y horneando textura {texture_size}px")
+    from tsr.bake_texture import bake_texture  # type: ignore
+
+    try:
+        bake = bake_texture(mesh, model, scene_codes[0], texture_size)
+        colors = (np.clip(bake["colors"], 0, 1) * 255).astype(np.uint8)
+        tex = Image.fromarray(colors).transpose(Image.FLIP_TOP_BOTTOM)
+        verts = mesh.vertices[bake["vmapping"]]
+        material = trimesh.visual.material.PBRMaterial(baseColorTexture=tex, metallicFactor=0.0,
+                                                       roughnessFactor=0.9)
+        visual = trimesh.visual.TextureVisuals(uv=bake["uvs"], material=material)
+        out = trimesh.Trimesh(vertices=verts, faces=bake["indices"], visual=visual, process=False)
+    except Exception as exc:  # sin OpenGL: colores por vértice
+        say(0.8, f"Sin horneado OpenGL ({exc.__class__.__name__}); uso colores por vértice")
+        with torch.no_grad():
+            mesh = model.extract_mesh(scene_codes, has_vertex_color=True, resolution=resolution)[0]
+        out = mesh
+    # Misma orientación que la demo oficial (tsr.utils.to_gradio_3d_orientation): Y arriba, de frente.
+    rot = trimesh.transformations.rotation_matrix(-np.pi / 2, [1, 0, 0])
+    rot = trimesh.transformations.rotation_matrix(np.pi / 2, [0, 1, 0]) @ rot
+    out.apply_transform(rot)
+    out.apply_translation([-out.bounds.mean(0)[0], -out.bounds[0][1], -out.bounds.mean(0)[2]])
+    out.export(out_path)
+    say(0.95, f"Malla lista en {time.time() - t0:.0f} s")
+    return out_path
+
+
+def text_to_image(prompt: str, out_path: Path, seed: int = 1234) -> Path:
+    """SD-Turbo en CPU: 1 paso a 512 px (≈10-40 s)."""
+    import torch
+    from diffusers import AutoPipelineForText2Image  # type: ignore
+
+    _env()
+    _threads()
+    if "turbo" not in _CACHE:
+        _CACHE.clear()
+        pipe = AutoPipelineForText2Image.from_pretrained(_local(TURBO_REPO, "model_index.json"), torch_dtype=torch.float32, variant="fp16")
+        pipe.set_progress_bar_config(disable=True)
+        _CACHE["turbo"] = pipe
+    pipe = _CACHE["turbo"]
+    full = f"{prompt}, single object, centered, full view, plain white background, studio lighting, 3d render"
+    g = torch.Generator("cpu").manual_seed(seed)
+    img = pipe(prompt=full, num_inference_steps=1, guidance_scale=0.0, width=512, height=512, generator=g).images[0]
+    img.save(out_path)
+    return out_path
