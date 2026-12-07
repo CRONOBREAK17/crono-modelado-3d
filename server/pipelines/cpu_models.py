@@ -150,10 +150,7 @@ def _prep(rgba_path: Path, ratio: float = 0.85):
 def triposr(rgba_path: Path, out_path: Path, resolution: int = 256, texture_size: int = 1024,
             progress=None) -> Path:
     """Imagen (con fondo quitado) → GLB texturizado. Unos minutos en CPU."""
-    import numpy as np
     import torch
-    import trimesh
-    from PIL import Image
 
     say = progress or (lambda *_: None)
     t0 = time.time()
@@ -167,30 +164,144 @@ def triposr(rgba_path: Path, out_path: Path, resolution: int = 256, texture_size
         mesh = model.extract_mesh(scene_codes, has_vertex_color=False, resolution=resolution)[0]
 
     say(0.72, f"Desplegando UV y horneando textura {texture_size}px")
-    from tsr.bake_texture import bake_texture  # type: ignore
-
     try:
-        bake = bake_texture(mesh, model, scene_codes[0], texture_size)
-        colors = (np.clip(bake["colors"], 0, 1) * 255).astype(np.uint8)
-        tex = Image.fromarray(colors).transpose(Image.FLIP_TOP_BOTTOM)
-        verts = mesh.vertices[bake["vmapping"]]
-        material = trimesh.visual.material.PBRMaterial(baseColorTexture=tex, metallicFactor=0.0,
-                                                       roughnessFactor=0.9)
-        visual = trimesh.visual.TextureVisuals(uv=bake["uvs"], material=material)
-        out = trimesh.Trimesh(vertices=verts, faces=bake["indices"], visual=visual, process=False)
+        out = _bake(mesh, model, scene_codes[0], texture_size)
     except Exception as exc:  # sin OpenGL: colores por vértice
         say(0.8, f"Sin horneado OpenGL ({exc.__class__.__name__}); uso colores por vértice")
         with torch.no_grad():
             mesh = model.extract_mesh(scene_codes, has_vertex_color=True, resolution=resolution)[0]
         out = mesh
-    # Misma orientación que la demo oficial (tsr.utils.to_gradio_3d_orientation): Y arriba, de frente.
-    rot = trimesh.transformations.rotation_matrix(-np.pi / 2, [1, 0, 0])
-    rot = trimesh.transformations.rotation_matrix(np.pi / 2, [0, 1, 0]) @ rot
-    out.apply_transform(rot)
-    out.apply_translation([-out.bounds.mean(0)[0], -out.bounds[0][1], -out.bounds.mean(0)[2]])
-    out.export(out_path)
+    _orient(out).export(out_path)
     say(0.95, f"Malla lista en {time.time() - t0:.0f} s")
     return out_path
+
+
+# Orientación de la demo oficial (tsr.utils.to_gradio_3d_orientation): Y arriba, de frente.
+def _rotation():
+    import numpy as np
+    import trimesh
+
+    rot = trimesh.transformations.rotation_matrix(-np.pi / 2, [1, 0, 0])
+    return trimesh.transformations.rotation_matrix(np.pi / 2, [0, 1, 0]) @ rot
+
+
+def _orient(mesh):
+    mesh.apply_transform(_rotation())
+    b = mesh.bounds
+    mesh.apply_translation([-b.mean(0)[0], -b[0][1], -b.mean(0)[2]])
+    return mesh
+
+
+def _textured(mesh, vmapping, indices, uvs, colors):
+    import numpy as np
+    import trimesh
+    from PIL import Image
+
+    tex = Image.fromarray((np.clip(colors, 0, 1) * 255).astype(np.uint8)).transpose(Image.FLIP_TOP_BOTTOM)
+    material = trimesh.visual.material.PBRMaterial(baseColorTexture=tex, metallicFactor=0.0, roughnessFactor=0.9)
+    visual = trimesh.visual.TextureVisuals(uv=uvs, material=material)
+    return trimesh.Trimesh(vertices=mesh.vertices[vmapping], faces=indices, visual=visual, process=False)
+
+
+def _bake(mesh, model, scene_code, texture_size: int):
+    from tsr.bake_texture import bake_texture  # type: ignore
+
+    bake = bake_texture(mesh, model, scene_code, texture_size)
+    return _textured(mesh, bake["vmapping"], bake["indices"], bake["uvs"], bake["colors"][..., :3])
+
+
+def _query(model, scene_code, pts, key: str, chunk: int = 262144):
+    """Consulta el campo de TripoSR (densidad o color) en puntos de su propio espacio."""
+    import numpy as np
+    import torch
+
+    out = []
+    with torch.no_grad():
+        for i in range(0, len(pts), chunk):
+            t = torch.from_numpy(np.ascontiguousarray(pts[i:i + chunk], dtype=np.float32))
+            out.append(model.renderer.query_triplane(model.decoder, t, scene_code)[key].cpu().numpy())
+    return np.concatenate(out, 0)
+
+
+def triposr_multiview(views: dict, out_path: Path, grid_res: int = 160, texture_size: int = 1024,
+                      progress=None) -> dict:
+    """Varias vistas (RGBA sin fondo) → GLB. TripoSR con el frente, tallado con las demás siluetas
+    y textura proyectada desde todas las fotos. Devuelve un resumen de lo que hizo."""
+    import numpy as np
+    import torch
+    import trimesh
+
+    from . import multiview as mv
+
+    say = progress or (lambda *_: None)
+    t0 = time.time()
+    model = _tsr()
+    say(0.3, "Prediciendo el volumen con la vista de frente (TripoSR en CPU)")
+    with torch.no_grad():
+        scene_codes = model([_prep(views["front"])], device="cpu")
+    code = scene_codes[0]
+    R = _rotation()[:3, :3]
+    radius = float(model.renderer.cfg.radius)
+
+    say(0.45, f"Muestreando el volumen en una rejilla {grid_res}³")
+
+    def sample(grid):
+        pts = grid.points()
+        tsr = pts @ R
+        dens = _query(model, code, tsr, "density_act")
+        dens[(np.abs(tsr) > radius * 0.97).any(1)] = 0.0  # fuera del cubo de TripoSR sólo hay ruido
+        return mv.largest_part(dens.reshape((grid.n,) * 3) > 25.0)
+
+    # Primero una pasada gruesa para encontrar el objeto; luego la rejilla fina a su alrededor.
+    coarse = mv.Grid(np.full(3, -radius), np.full(3, radius), 64, pad=1.0)
+    occ0 = sample(coarse)
+    if occ0.sum() < 20:
+        raise RuntimeError("TripoSR no encontró un objeto en la vista de frente.")
+    idx = np.argwhere(occ0)
+    lo = coarse.origin + idx.min(0) * coarse.pitch
+    hi = coarse.origin + (idx.max(0) + 1) * coarse.pitch
+    grid = mv.Grid(lo, hi, grid_res, pad=1.35)
+    occ = sample(grid)
+
+    loaded = {k: mv.load_view(p) for k, p in views.items()}
+    dirs = mv.choose_directions(grid, occ, loaded)
+    maps = {k: mv.ViewMap(grid, occ, dirs[k], *loaded[k]) for k in loaded}
+    say(0.55, "Tallando la forma con las siluetas de " + ", ".join(mv.VIEW_LABEL[k] for k in loaded))
+    before = int(occ.sum())
+    carved = mv.carve(grid, occ, maps)
+    agree = {k: round(mv.iou(maps[k].hull_2d(), mv.project(carved, dirs[k])), 3) for k in maps}
+    verts, faces, field = mv.surface(grid, carved)
+    mesh = trimesh.Trimesh(verts @ R, faces, process=True)  # al espacio de TripoSR para hornear
+    if mesh.volume < 0:  # caras hacia dentro: darles la vuelta
+        mesh.invert()
+    if len(mesh.faces) > 120000:
+        import fast_simplification
+
+        v, f = fast_simplification.simplify(mesh.vertices, mesh.faces, target_reduction=1 - 120000 / len(mesh.faces))
+        mesh = trimesh.Trimesh(v, f, process=True)
+
+    say(0.7, f"Desplegando UV y proyectando la textura desde {len(maps)} fotos")
+    from tsr.bake_texture import make_atlas, rasterize_position_atlas  # type: ignore
+
+    atlas = make_atlas(mesh, texture_size, 2)
+    pos = rasterize_position_atlas(mesh, atlas["vmapping"], atlas["indices"], atlas["uvs"], texture_size, 2)
+    flat = pos.reshape(-1, 4)
+    used = flat[:, 3] > 0
+    tsr_pts = flat[used, :3]
+    base = _query(model, code, tsr_pts, "color")
+    rgb, w = mv.project_colors(grid, field, carved, maps, tsr_pts @ R.T)
+    a = np.clip(w / 0.35, 0, 1)[:, None]
+    colors = np.zeros((len(flat), 3), np.float32)
+    colors[used] = a * rgb + (1 - a) * base
+    out = _textured(mesh, atlas["vmapping"], atlas["indices"], atlas["uvs"],
+                    colors.reshape(texture_size, texture_size, 3))
+    _orient(out).export(out_path)
+    say(0.95, f"Malla lista en {time.time() - t0:.0f} s")
+    return {
+        "views": list(loaded), "directions": {k: dirs[k].tolist() for k in dirs},
+        "silhouette_match": agree, "voxels_before": before, "voxels_after": int(carved.sum()),
+        "projected_share": round(float((w > 0.05).mean()), 3),
+    }
 
 
 def text_to_image(prompt: str, out_path: Path, seed: int = 1234) -> Path:

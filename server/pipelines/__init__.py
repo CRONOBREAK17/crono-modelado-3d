@@ -79,13 +79,52 @@ def finish_mesh(ctx, path: Path, name: str = "mesh") -> None:
 
 
 # ------------------------------------------------------------- imagen→3D
+def _view_paths(ctx, params: dict, front: Path) -> dict:
+    """Vistas extra subidas con la de frente (frente, izquierda, atrás, derecha)."""
+    views = {"front": front}
+    for k, name in (params.get("views") or {}).items():
+        if k in ("left", "back", "right") and name:
+            p = ctx.dir / name
+            if not p.exists():
+                raise FileNotFoundError(f"No existe la vista subida {name}")
+            views[k] = p
+    return views
+
+
+def _clean_views(ctx, views: dict, remove_background) -> dict:
+    from .multiview import VIEW_LABEL
+
+    clean = {}
+    for i, (k, p) in enumerate(views.items()):
+        ctx.progress(0.03 + 0.02 * i, f"Quitando fondo: vista {VIEW_LABEL[k]}")
+        name = "input_rgba.png" if k == "front" else f"view_{k}_rgba.png"
+        clean[k] = remove_background(p, ctx.dir / name)
+        ctx.add_output("image" if k == "front" else f"view_{k}", clean[k])
+    return clean
+
+
 def image_to_3d(ctx, params: dict) -> None:
     image = resolve_input(ctx, params, source_key="source_image")
     engine = params.get("engine", "auto")
     out = ctx.dir / "model.glb"
+    views = _view_paths(ctx, params, image)
+    multi = len(views) > 1
 
     if engine != "triposr" and not use_gpu(engine) and use_cpu_ai(engine):
         engine = "triposr"
+    if engine == "triposr" and use_cpu_ai(engine) and multi:
+        from . import cpu_models as cm
+
+        clean = _clean_views(ctx, views, cm.remove_background)
+        ctx.progress(0.15, "Cargando TripoSR en CPU (la primera vez tarda más)")
+        res = int(params.get("cpu_resolution") or params.get("octree_resolution") or 256)
+        summary = cm.triposr_multiview(clean, out, grid_res=max(96, min(224, res * 5 // 8)),
+                                       texture_size=int(params.get("texture_resolution", 1024)),
+                                       progress=ctx.progress)
+        ctx.job.params["_multiview"] = summary
+        finish_mesh(ctx, out)
+        ctx.progress(1.0, f"Listo (CPU, TripoSR + {len(clean)} vistas)")
+        return
     if engine == "triposr" and use_cpu_ai(engine):
         from . import cpu_models as cm
 
@@ -103,10 +142,35 @@ def image_to_3d(ctx, params: dict) -> None:
         ctx.progress(0.2, "Modo simulado: generando relieve desde la silueta (sin IA)")
         save_glb(mock.image_relief(image), out)
         finish_mesh(ctx, out)
-        ctx.progress(1.0, "Listo (simulado)")
+        ctx.progress(1.0, "Listo (simulado" + (", sólo la vista de frente)" if multi else ")"))
         return
 
     from . import gpu_models as gm
+
+    note = ""
+    if multi and engine in ("auto", "hunyuan21", "hunyuan2mini", "hunyuan2mv"):
+        if gm.mv_ready():
+            clean_views = _clean_views(ctx, views, gm.remove_background)
+            clean = clean_views["front"]
+            ctx.progress(0.15, f"Generando forma con Hunyuan3D 2mv ({len(clean_views)} vistas)")
+            shape = gm.hunyuan_shape_mv(
+                clean_views, ctx.dir / "shape.glb", steps=int(params.get("steps", 30)),
+                octree_resolution=int(params.get("octree_resolution", 256)), seed=int(params.get("seed", 1234)),
+            )
+            finish_mesh(ctx, shape, "shape")
+            if params.get("texture", True):
+                ctx.progress(0.6, "Texturizando con la vista de frente (Hunyuan3D paint)")
+                gm.hunyuan_paint(shape, clean, out)
+            else:
+                shutil.copy(shape, out)
+            finish_mesh(ctx, out)
+            ctx.progress(1.0, f"Listo (Hunyuan3D 2mv, {len(clean_views)} vistas)")
+            return
+        note = " · sólo se usó el frente: descarga «Hunyuan3D 2mv» en Requisitos para usar las demás vistas"
+        if engine == "hunyuan2mv":
+            engine = "auto"
+    elif engine == "hunyuan2mv":
+        engine = "auto"  # 2mv con una sola foto: mejor el modelo normal
 
     ctx.progress(0.05, "Quitando fondo")
     clean = gm.remove_background(image, ctx.dir / "input_rgba.png")
@@ -134,7 +198,7 @@ def image_to_3d(ctx, params: dict) -> None:
         raise ValueError(f"Motor desconocido: {engine}")
 
     finish_mesh(ctx, out)
-    ctx.progress(1.0, "Listo")
+    ctx.progress(1.0, "Listo" + note)
 
 
 # --------------------------------------------------------------- texto→3D

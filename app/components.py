@@ -96,6 +96,14 @@ CATALOG: list[Component] = [
         recommended=False,
     ),
     Component(
+        id="hy2mv", kind="hf", name="Hunyuan3D 2mv — varias vistas",
+        description="Forma a partir de 2 a 4 fotos del objeto (frente, izquierda, atrás, derecha). "
+                    "Más fiel por detrás y de lado. ~6-8 GB de VRAM.",
+        repo="tencent/Hunyuan3D-2mv", include=["hunyuan3d-dit-v2-mv/*"],
+        exclude=["*.ckpt"], estimate_bytes=int(4.93e9), needed_for="Imagen→3D con varias vistas",
+        recommended=False,
+    ),
+    Component(
         id="sdxl", kind="hf", name="SDXL-Turbo — texto a imagen",
         description="Genera la imagen de referencia para Texto→3D (fp16).",
         repo="stabilityai/sdxl-turbo",

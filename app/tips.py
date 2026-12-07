@@ -32,9 +32,22 @@ TIPS: dict[str, tuple[str, str, str, str]] = {
     "img_pick": ("Imagen de referencia", "La foto o dibujo del objeto que quieres convertir en 3D.",
                  "Un objeto o personaje solo, bien iluminado y centrado.",
                  "El fondo se quita solo. Vista frontal o 3/4 da mejores resultados que vistas raras."),
+    "img_views": ("Más vistas del mismo objeto", "Fotos extra del objeto desde otros lados: izquierda, atrás y derecha.",
+                  "Cuando tengas el objeto fotografiado o dibujado desde varios ángulos (turnaround de personaje, "
+                  "producto girado). Con 1–3 vistas extra la forma sale mucho más fiel por detrás y los lados.",
+                  "Misma pose, misma distancia y cámara a la altura del centro. Con GPU usa Hunyuan3D 2mv (descárgalo en "
+                  "Requisitos); en CPU recorta la forma de TripoSR con las siluetas y pinta cada lado con su foto."),
+    "img_left": ("Vista izquierda", "Foto del lado IZQUIERDO del objeto (su izquierda, no la tuya).",
+                 "Si miras al objeto de frente, es la cámara movida hacia tu derecha y girada 90° hacia él.",
+                 "En un personaje que te mira: el lado de su brazo izquierdo."),
+    "img_back": ("Vista de atrás", "Foto de la espalda del objeto, girado 180°.", "Siempre que la tengas: es la que más mejora.", ""),
+    "img_right": ("Vista derecha", "Foto del lado DERECHO del objeto (su derecha).",
+                  "La cámara movida hacia tu izquierda y girada 90° hacia el objeto.",
+                  "Opcional si ya pusiste la izquierda y el objeto es simétrico."),
     "img_engine": ("Motor de IA", "Qué modelo genera la forma 3D a partir de la imagen.",
                    "Hunyuan3D 2.1 para máxima calidad; 2 mini si quieres rapidez; Stable Fast 3D para una vista previa en segundos. "
-                   "TripoSR en CPU si no tienes GPU NVIDIA: tarda unos minutos y da formas más simples.",
+                   "TripoSR en CPU si no tienes GPU NVIDIA: tarda unos minutos y da formas más simples. "
+                   "Hunyuan3D 2mv usa también las vistas extra (con vistas extra, Automático ya lo usa si está descargado).",
                    "Con 12 GB de VRAM, Hunyuan 2.1 a resolución 256 es el punto ideal."),
     "img_texture": ("Generar textura PBR", "Pinta el modelo con colores a partir de tu imagen (base color con UV).",
                     "Casi siempre. Desactívalo si sólo quieres la forma para esculpir o retopologizar.",

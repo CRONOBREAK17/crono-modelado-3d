@@ -130,25 +130,39 @@ class Poller(QThread):
 
 
 class FilePicker(QWidget):
-    def __init__(self, caption: str, flt: str, preview: bool = False):
+    def __init__(self, caption: str, flt: str, preview: bool = False, preview_h: int = 180,
+                 compact: bool = False):
         super().__init__()
+        self.preview_h = preview_h
         self.caption, self.flt = caption, flt
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         row = QHBoxLayout()
         self.edit = QLineEdit()
         self.edit.setPlaceholderText(caption)
-        btn = QPushButton("…")
-        btn.setFixedWidth(42)
+        if compact:  # sólo un botón con el nombre y otro para quitar; la ruta va en el tooltip
+            self.edit.hide()
+            btn = QPushButton(caption + "…")
+            clear = QPushButton("x")
+            clear.setFixedWidth(34)
+            clear.setStyleSheet("padding:0px;")
+            clear.setToolTip("Quitar esta vista")
+            clear.clicked.connect(self.edit.clear)
+            row.addWidget(btn, 1)
+            row.addWidget(clear)
+            self.edit.textChanged.connect(lambda t: btn.setToolTip(t))
+        else:
+            btn = QPushButton("…")
+            btn.setFixedWidth(42)
+            row.addWidget(self.edit)
+            row.addWidget(btn)
         btn.clicked.connect(self.pick)
-        row.addWidget(self.edit)
-        row.addWidget(btn)
         lay.addLayout(row)
         self.preview = None
         if preview:
             self.preview = QLabel("Sin imagen")
             self.preview.setAlignment(Qt.AlignCenter)
-            self.preview.setFixedHeight(180)
+            self.preview.setFixedHeight(preview_h)
             self.preview.setStyleSheet("border:1px dashed rgba(140,120,255,0.35); border-radius:12px;"
                                        " color:#8b84bd; background:rgba(255,255,255,0.02);")
             lay.addWidget(self.preview)
@@ -167,7 +181,7 @@ class FilePicker(QWidget):
             self.preview.setText("Sin imagen")
             self.preview.setPixmap(QPixmap())
         else:
-            self.preview.setPixmap(pm.scaled(self.preview.width() - 4, 176, Qt.KeepAspectRatio,
+            self.preview.setPixmap(pm.scaled(self.preview.width() - 4, self.preview_h - 4, Qt.KeepAspectRatio,
                                              Qt.SmoothTransformation))
 
     def path(self) -> Path | None:
@@ -593,10 +607,27 @@ class MainWindow(QMainWindow):
         f = QFormLayout(w)
         self.img_pick = FilePicker("Imagen de referencia", IMAGE_FILTER, preview=True)
         f.addRow(self.img_pick)
+        # Vistas extra opcionales: con ellas la forma (y la textura en CPU) sale mucho más fiel.
+        self.img_views = QGroupBox("Más vistas del mismo objeto (opcional)")
+        self.img_views.setCheckable(True)
+        self.img_views.setChecked(False)
+        vl = QHBoxLayout(self.img_views)
+        vl.setContentsMargins(6, 6, 6, 6)
+        self.img_left = FilePicker("Izquierda", IMAGE_FILTER, preview=True, preview_h=90, compact=True)
+        self.img_back = FilePicker("Atrás", IMAGE_FILTER, preview=True, preview_h=90, compact=True)
+        self.img_right = FilePicker("Derecha", IMAGE_FILTER, preview=True, preview_h=90, compact=True)
+        for fp in (self.img_left, self.img_back, self.img_right):
+            vl.addWidget(fp)
+        self._views_body = [self.img_left, self.img_back, self.img_right]
+        self.img_views.toggled.connect(lambda on: [x.setVisible(on) for x in self._views_body])
+        for x in self._views_body:
+            x.setVisible(False)
+        f.addRow(self.img_views)
         self.img_engine = self._engine_combo([
             ("Automático (Hunyuan3D 2.1)", "auto"),
             ("Hunyuan3D 2.1 — calidad", "hunyuan21"),
             ("Hunyuan3D 2 mini — rápido", "hunyuan2mini"),
+            ("Hunyuan3D 2mv — varias vistas", "hunyuan2mv"),
             ("Stable Fast 3D — vista previa", "sf3d"),
             ("TripoSR en CPU — sin GPU, lento", "triposr"),
             ("Simulado (sin GPU)", "mock"),
@@ -975,11 +1006,19 @@ class MainWindow(QMainWindow):
         if not img:
             QMessageBox.information(self, APP_NAME, "Elige una imagen de referencia.")
             return
-        self._submit("image_to_3d", {
+        params = {
             "engine": self.img_engine.currentData(), "texture": self.img_texture.isChecked(),
             "steps": self.img_steps.value(), "octree_resolution": int(self.img_octree.currentData()),
             "seed": self.img_seed.value(),
-        }, [img])
+        }
+        files = [img]
+        if self.img_views.isChecked():
+            extra = [(k, fp.path()) for k, fp in (("left", self.img_left), ("back", self.img_back),
+                                                  ("right", self.img_right)) if fp.path()]
+            if extra:
+                files += [p for _, p in extra]
+                params["view_order"] = ["front"] + [k for k, _ in extra]
+        self._submit("image_to_3d", params, files)
 
     def run_text(self):
         prompt = self.txt_prompt.toPlainText().strip()

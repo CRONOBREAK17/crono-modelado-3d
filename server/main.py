@@ -63,13 +63,24 @@ async def create_job(
     job_id = manager.new_id()
     job_dir = config.JOBS_DIR / job_id
     job_dir.mkdir(parents=True, exist_ok=True)
+    saved = []
     for f in files:
-        # El nombre del campo en el form se usa como clave del parámetro.
         name = _SAFE.sub("_", Path(f.filename or "file").name)
         dest = job_dir / f"in_{name}"
+        n = 1
+        while dest.exists():  # dos vistas pueden llamarse igual (frente.png de carpetas distintas)
+            dest = job_dir / f"in_{n}_{name}"
+            n += 1
         dest.write_bytes(await f.read())
+        saved.append(dest)
         key = "image" if kind == "texture" and dest.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp") else "input"
         p.setdefault(key, dest.name)
+    # Varias vistas: "view_order" dice qué archivo es cada vista, en el orden en que se subieron.
+    order = p.pop("view_order", None)
+    if order:
+        p["views"] = {v: d.name for v, d in zip(order, saved)}
+        if "front" in p["views"]:
+            p["input"] = p["views"]["front"]
     job = manager.submit(kind, p, job_id=job_id)
     return job.to_dict()
 

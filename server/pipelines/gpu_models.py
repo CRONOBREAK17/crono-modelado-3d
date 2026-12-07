@@ -99,6 +99,38 @@ def hunyuan_shape(image_path: Path, out_path: Path, variant: str = "2.1",
     return out_path
 
 
+# ------------------------------------------- Hunyuan3D forma con varias vistas
+MV_REPO, MV_SUB = "tencent/Hunyuan3D-2mv", "hunyuan3d-dit-v2-mv"
+
+
+def mv_ready() -> bool:
+    """¿Está descargado Hunyuan3D-2mv? (Requisitos → «Hunyuan3D 2mv — varias vistas»)."""
+    return any((config.MODELS_DIR / MV_REPO / MV_SUB).glob("*.safetensors"))
+
+
+def hunyuan_shape_mv(views: dict, out_path: Path, steps: int = 30, octree_resolution: int = 256,
+                     seed: int = 1234) -> Path:
+    """Forma desde varias fotos (claves front, left, back, right; front obligatoria). ~6-8 GB de VRAM."""
+    import torch  # type: ignore
+    from PIL import Image
+
+    _use_vendor("Hunyuan3D-2")
+
+    def load():
+        from hy3dgen.shapegen import Hunyuan3DDiTFlowMatchingPipeline  # type: ignore
+
+        return Hunyuan3DDiTFlowMatchingPipeline.from_pretrained(MV_REPO, subfolder=MV_SUB, use_safetensors=True)
+
+    pipe = _get("hy2mv_shape", load)
+    # El orden importa para el modelo: frente, izquierda, atrás, derecha.
+    images = {k: Image.open(views[k]).convert("RGBA") for k in ("front", "left", "back", "right") if k in views}
+    generator = torch.Generator(device="cuda").manual_seed(seed)
+    mesh = pipe(image=images, num_inference_steps=steps, octree_resolution=octree_resolution,
+                num_chunks=20000, generator=generator, output_type="trimesh")[0]
+    mesh.export(str(out_path))
+    return out_path
+
+
 # ------------------------------------------------------- Hunyuan3D textura
 def hunyuan_paint(mesh_path: Path, image_path: Path, out_path: Path) -> Path:
     """Textura con Hunyuan3D-2 paint + offload a CPU (la 2.1 pide ~21 GB)."""

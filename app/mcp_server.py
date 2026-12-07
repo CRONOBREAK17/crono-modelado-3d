@@ -237,17 +237,33 @@ async def crono3d_status() -> dict:
 @tool()
 async def generate_from_image(image_path: str, engine: str = "auto", texture: bool = True,
                               seed: int = 1234, steps: int = 30, octree_resolution: int = 256,
+                              left_image: str = "", back_image: str = "", right_image: str = "",
                               wait_seconds: float = 120, ctx: Context | None = None) -> dict:
     """Imagen a 3D: crea un modelo con textura desde una foto o dibujo del disco (png/jpg/webp).
 
     engine: "auto" (GPU si hay; si no, CPU), "hunyuan21" (GPU, más calidad), "hunyuan2mini" (GPU,
-    más ligero), "sf3d" (GPU, rápido), "triposr" (CPU, sin GPU). texture: pintar textura. """
+    más ligero), "hunyuan2mv" (GPU, varias vistas), "sf3d" (GPU, rápido), "triposr" (CPU, sin GPU).
+    texture: pintar textura.
+    left_image / back_image / right_image (opcionales): fotos del mismo objeto desde su lado izquierdo
+    (su izquierda), su espalda y su lado derecho, misma pose y distancia. Mejoran mucho la forma por
+    detrás y los lados: en GPU con Hunyuan3D 2mv (si está descargado), en CPU recortando TripoSR
+    con las siluetas y pintando cada lado con su foto. """
     p = Path(image_path).expanduser()
     if not p.is_file():
         raise FileNotFoundError(f"No existe la imagen {p}")
     params = {"engine": engine, "texture": texture, "seed": seed, "steps": steps,
               "octree_resolution": octree_resolution}
-    return await _submit("image_to_3d", params, [p], _clamp_wait(wait_seconds), ctx)
+    files, order = [p], ["front"]
+    for view, path in (("left", left_image), ("back", back_image), ("right", right_image)):
+        if path:
+            q = Path(path).expanduser()
+            if not q.is_file():
+                raise FileNotFoundError(f"No existe la imagen {q}")
+            files.append(q)
+            order.append(view)
+    if len(order) > 1:
+        params["view_order"] = order
+    return await _submit("image_to_3d", params, files, _clamp_wait(wait_seconds), ctx)
 
 
 @tool()
