@@ -18,7 +18,11 @@ param(
     [switch]$Models,       # copiar también la carpeta de modelos descargados
     [switch]$UniRig,       # incluir el entorno de UniRig (rig con IA, ~4 GB más)
     [switch]$Installers,   # incluir instaladores de CUDA 12.4, VS Build Tools y Git (~7 GB)
-    [switch]$SkipSF3D
+    [switch]$SkipSF3D,
+    [switch]$NoGpu,        # sin librerías del motor de IA CUDA
+    [switch]$NoBlender,    # sin Blender (tools\)
+    [string]$ModelList,    # archivo con rutas (relativas a -ModelsDir) de los modelos a copiar
+    [string]$ModelsDir
 )
 $ErrorActionPreference = "Stop"
 $Root = $PSScriptRoot
@@ -46,14 +50,15 @@ try {
 Step "Copiando la app"
 # robocopy sigue las uniones (tools\ con Blender). Se dejan fuera entornos, datos y modelos.
 robocopy $Root $App /E /NFL /NDL /NJH /NJS /NP /R:1 /W:1 `
-    /XD .venv .venv_cpu .venv_unirig data models dist build offline .git __pycache__ .pytest_cache `
+    /XD .venv .venv_cpu .venv_unirig data models dist build offline .git __pycache__ .pytest_cache $(if ($NoBlender) { "tools" }) `
     /XF *.pyc | Out-Null
 if ($LASTEXITCODE -ge 8) { Fail "No se pudo copiar la app (robocopy $LASTEXITCODE)." }
 $global:LASTEXITCODE = 0
 
 Step "Python portátil y uv"
 Copy-Item -Force (Get-Command uv).Source "$Off\bin\uv.exe"
-$pyVersions = @("3.10")
+$pyVersions = @()
+if (-not $NoGpu) { $pyVersions += "3.10" }
 if ($UniRig) { $pyVersions += "3.11" }
 foreach ($v in $pyVersions) {
     uv python install $v; Check "uv no pudo instalar Python $v"
@@ -67,16 +72,22 @@ foreach ($v in $pyVersions) {
 Step "Código de los modelos (vendor)"
 $Vendor = Join-Path $App "vendor"
 New-Item -ItemType Directory -Force $Vendor | Out-Null
-$repos = [ordered]@{
-    "Hunyuan3D-2"   = "https://github.com/Tencent-Hunyuan/Hunyuan3D-2.git"
-    "Hunyuan3D-2.1" = "https://github.com/Tencent-Hunyuan/Hunyuan3D-2.1.git"
+$repos = [ordered]@{}
+if (-not $NoGpu) {
+    $repos["Hunyuan3D-2"] = "https://github.com/Tencent-Hunyuan/Hunyuan3D-2.git"
+    $repos["Hunyuan3D-2.1"] = "https://github.com/Tencent-Hunyuan/Hunyuan3D-2.1.git"
 }
-if (-not $SkipSF3D) { $repos["stable-fast-3d"] = "https://github.com/Stability-AI/stable-fast-3d.git" }
+if (-not $SkipSF3D -and -not $NoGpu) { $repos["stable-fast-3d"] = "https://github.com/Stability-AI/stable-fast-3d.git" }
 if ($UniRig) { $repos["UniRig"] = "https://github.com/VAST-AI-Research/UniRig.git" }
 foreach ($name in $repos.Keys) {
     $d = Join-Path $Vendor $name
     if (Test-Path $d) { Write-Host "$name ya está"; continue }
-    if ($HasGit) { git clone --depth 1 $repos[$name] $d; Check "git clone $name"; continue }
+    if ($HasGit) {
+        # core.longpaths: Hunyuan3D-2.1 trae rutas de más de 260 caracteres.
+        git -c core.longpaths=true clone --depth 1 $repos[$name] $d
+        if ($LASTEXITCODE -ne 0) { Remove-Item -Recurse -Force $d -ErrorAction SilentlyContinue; Fail "git clone $name" }
+        continue
+    }
     # Sin Git: se baja el .zip de GitHub y se descomprime.
     $zip = Join-Path $env:TEMP "crono3d_$name.zip"
     $url = ($repos[$name] -replace '\.git$', '') + "/archive/HEAD.zip"
@@ -112,8 +123,9 @@ function Build-Sdists($py, $dir) {
 $Tmp = Join-Path $env:TEMP "crono3d_pack"
 New-Item -ItemType Directory -Force $Tmp | Out-Null
 
-Step "Librerías del motor de IA (PyTorch CUDA 12.4 y demás, ~6 GB)"
 $W = Join-Path $Off "wheels\gpu"
+if (-not $NoGpu) {
+Step "Librerías del motor de IA (PyTorch CUDA 12.4 y demás, ~6 GB)"
 New-Item -ItemType Directory -Force $W | Out-Null
 $v310 = Join-Path $Tmp "venv310"
 if (-not (Test-Path "$v310\Scripts\python.exe")) { uv venv $v310 --python 3.10 --seed; Check "venv 3.10" }
@@ -135,6 +147,7 @@ foreach ($s in $sets) {
 Get-Wheels $P $W @("-c", $cons, "diffusers", "transformers", "accelerate", "rembg[gpu]", "onnxruntime-gpu",
                    "huggingface_hub", "pybind11", "ninja", "spandrel")
 Build-Sdists $P $W
+}
 
 if ($UniRig) {
     Step "Librerías de UniRig (Python 3.11)"
@@ -190,9 +203,26 @@ Después abre CRONO MODELADO 3D -> Requisitos -> instala «Motor de IA».
 "@ | Set-Content -Encoding utf8 (Join-Path $I "LEEME.txt")
 }
 
+$M = if ($ModelsDir) { $ModelsDir } elseif ($env:CRONO3D_MODELS) { $env:CRONO3D_MODELS } else { Join-Path $Root "models" }
+if ($ModelList) {
+    Step "Copiando los modelos elegidos"
+    foreach ($rel in (Get-Content $ModelList | Where-Object { $_.Trim() })) {
+        $src = Join-Path $M $rel
+        $dst = Join-Path (Join-Path $App "models") $rel
+        if (-not (Test-Path $src)) { Fail "Falta el modelo $src" }
+        Write-Host "Modelo: $rel"
+        if ((Get-Item $src).PSIsContainer) {
+            robocopy $src $dst /E /NFL /NDL /NJH /NJS /NP /R:1 /W:1 /XF *.part | Out-Null
+            if ($LASTEXITCODE -ge 8) { Fail "No se pudo copiar $rel (robocopy $LASTEXITCODE)." }
+            $global:LASTEXITCODE = 0
+        } else {
+            New-Item -ItemType Directory -Force (Split-Path $dst) | Out-Null
+            Copy-Item -Force $src $dst
+        }
+    }
+}
 if ($Models) {
     Step "Copiando los modelos descargados"
-    $M = if ($env:CRONO3D_MODELS) { $env:CRONO3D_MODELS } else { Join-Path $Root "models" }
     if (Test-Path $M) {
         robocopy $M (Join-Path $App "models") /E /NFL /NDL /NJH /NJS /NP /R:1 /W:1 /XF *.part | Out-Null
         if ($LASTEXITCODE -ge 8) { Fail "No se pudieron copiar los modelos (robocopy $LASTEXITCODE)." }
@@ -201,10 +231,10 @@ if ($Models) {
 }
 
 Step "Comprobando el paquete"
-$n = (Get-ChildItem $W -File).Count
+$n = if (Test-Path $W) { (Get-ChildItem $W -File).Count } else { 0 }
 $gb = [math]::Round(((Get-ChildItem $App -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum) / 1GB, 1)
-if (-not (Get-ChildItem $W -Filter "torch-2.5.1+cu124*.whl")) { Fail "Falta PyTorch CUDA en el paquete." }
-@{ created = (Get-Date).ToString("s"); wheels_gpu = $n; unirig = [bool]$UniRig; installers = [bool]$Installers; models = [bool]$Models } |
+if (-not $NoGpu -and -not (Get-ChildItem $W -Filter "torch-2.5.1+cu124*.whl")) { Fail "Falta PyTorch CUDA en el paquete." }
+@{ created = (Get-Date).ToString("s"); wheels_gpu = $n; unirig = [bool]$UniRig; installers = [bool]$Installers; models = [bool]($Models -or $ModelList) } |
     ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $Off "paquete.json")
 Write-Host "`nListo: $App ($gb GB, $n librerías)." -ForegroundColor Green
 Write-Host "Copia esa carpeta a la PC sin internet, abre la app y en Requisitos instala «Motor de IA»."

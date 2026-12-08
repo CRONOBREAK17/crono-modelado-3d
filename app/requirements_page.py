@@ -158,23 +158,28 @@ class RequirementsPage(QWidget):
         pk.setObjectName("card")
         pl = QVBoxLayout(pk)
         pl.setContentsMargins(16, 12, 16, 12)
-        info = QLabel("Arma aquí (con internet, no hace falta NVIDIA) una carpeta con la app, el motor de IA "
-                      "(PyTorch CUDA y todas sus librerías), Python portátil y, si quieres, los modelos e "
-                      "instaladores. Cópiala a la USB, pégala en la otra PC y en Requisitos instala «Motor de IA»: "
-                      "se instala sin internet.")
+        info = QLabel("Arma aquí (con internet, no hace falta NVIDIA) una carpeta con la app y <b>lo que marques "
+                      "abajo en «Componentes para descargar»</b>: lo que falte se descarga primero y luego se "
+                      "copia al paquete. «Motor de IA» y «UniRig» se guardan listos para instalar sin internet "
+                      "(PyTorch CUDA, librerías y Python portátil). Copia la carpeta a la USB, pégala en la otra PC "
+                      "y en Requisitos instala «Motor de IA».")
         info.setObjectName("muted")
         info.setWordWrap(True)
         pl.addWidget(info)
         opts = QHBoxLayout()
-        self.pk_models = QCheckBox("Incluir modelos descargados")
-        self.pk_models.setChecked(True)
         self.pk_inst = QCheckBox("Incluir instaladores (CUDA 12.4, VS C++, Git · ~7 GB)")
         self.pk_inst.setChecked(True)
-        self.pk_unirig = QCheckBox("Incluir UniRig (~4 GB)")
-        for w in (self.pk_models, self.pk_inst, self.pk_unirig):
+        self.pk_inst.stateChanged.connect(lambda _=0: self._update_pack_summary())
+        self.pk_summary = QLabel()
+        self.pk_summary.setObjectName("muted")
+        for w in (self.pk_inst, self.pk_summary):
             opts.addWidget(w)
         opts.addStretch(1)
-        self.btn_pack = QPushButton("💾  Crear paquete sin internet…")
+        b_all = QPushButton("Marcar todo")
+        b_all.setToolTip("Marca todos los componentes de la tabla (menos el motor sin GPU)")
+        b_all.clicked.connect(lambda: [cb.setChecked(cid != "cpu") for cid, cb in self.boxes.items()])
+        opts.addWidget(b_all)
+        self.btn_pack =QPushButton("💾  Crear paquete sin internet…")
         self.btn_pack.clicked.connect(self.make_offline_pack)
         opts.addWidget(self.btn_pack)
         pl.addLayout(opts)
@@ -224,6 +229,7 @@ class RequirementsPage(QWidget):
             self.table.setRowHeight(i, ROW_H)
         self._render_locations()
         lay.addWidget(self.table)
+        self._update_pack_summary()
 
         tok_row = QHBoxLayout()
         tok_lbl = QLabel("Token de Hugging Face (sólo para Stable Fast 3D):")
@@ -454,6 +460,28 @@ class RequirementsPage(QWidget):
         self.btn_dl.setEnabled(bool(sel))
         self.settings.setValue("selected_components",
                                ",".join(c.id for c in comps.CATALOG if self.boxes[c.id].isChecked()))
+        self._update_pack_summary()
+
+    def _pack_selection(self) -> list[comps.Component]:
+        # El motor sin GPU (CPU) no se empaqueta: la PC de destino usa el motor CUDA.
+        return [c for c in comps.CATALOG if self.boxes[c.id].isChecked() and c.id != "cpu"]
+
+    def _pack_bytes(self, sel: list[comps.Component]) -> int:
+        need = 1024 ** 3  # app + Python portátil + código de los modelos
+        for c in sel:
+            if c.id == "env":
+                need += 6 * 1024 ** 3  # librerías del motor (las de la tabla son lo instalado, no los .whl)
+            elif c.id == "unirig":
+                need += 4 * 1024 ** 3
+            else:
+                need += c.size
+        if self.pk_inst.isChecked():
+            need += 7 * 1024 ** 3
+        return need
+
+    def _update_pack_summary(self):
+        sel = self._pack_selection()
+        self.pk_summary.setText(f"{len(sel)} componentes marcados · paquete ~{human(self._pack_bytes(sel))}")
 
     def make_offline_pack(self):
         t = self.mgr.tasks.get("offline_pack")
@@ -465,13 +493,8 @@ class RequirementsPage(QWidget):
         if not dest:
             return
         dest_p = Path(dest)
-        need = 8 * 1024 ** 3
-        if self.pk_inst.isChecked():
-            need += 7 * 1024 ** 3
-        if self.pk_unirig.isChecked():
-            need += 4 * 1024 ** 3
-        if self.pk_models.isChecked() and paths.MODELS_DIR.exists():
-            need += comps.folder_size(paths.MODELS_DIR)
+        sel = self._pack_selection()
+        need = self._pack_bytes(sel)
         free = comps.free_disk_bytes(dest_p)
         if free and free < need:
             if QMessageBox.question(
@@ -479,18 +502,35 @@ class RequirementsPage(QWidget):
                     f"El paquete ocupa ~{human(need)} y en {dest_p.anchor or dest} hay {human(free)} libres.\n"
                     "¿Crear igualmente?") != QMessageBox.Yes:
                 return
+        self.settings.setValue("hf_token", self.token.text().strip())
+        ids = {c.id for c in sel}
         args = ["-Dest", str(dest_p)]
-        if self.pk_models.isChecked():
-            args.append("-Models")
+        if "env" not in ids:
+            args.append("-NoGpu")
+        if "unirig" in ids:
+            args.append("-UniRig")
+        if "blender" not in ids:
+            args.append("-NoBlender")
         if self.pk_inst.isChecked():
             args.append("-Installers")
-        if self.pk_unirig.isChecked():
-            args.append("-UniRig")
+        # Modelos marcados: los que falten se descargan antes; el paquete espera a que terminen.
+        models = [c for c in sel if c.in_models_dir]
+        wait = []
+        for c in models:
+            if not c.installed():
+                self.mgr.enqueue(c)
+                wait.append(c.id)
+        if models:
+            lst = paths.DATA_DIR / "paquete_modelos.txt"
+            lst.parent.mkdir(parents=True, exist_ok=True)
+            rels = sorted({str(c.location().relative_to(paths.MODELS_DIR)) for c in models})
+            lst.write_text("\n".join(rels) + "\n", encoding="utf-8")
+            args += ["-ModelList", str(lst), "-ModelsDir", str(paths.MODELS_DIR)]
         comp = comps.Component(
             id="offline_pack", name="Paquete sin internet (USB)",
             description=f"Se crea en {dest_p / 'CRONO MODELADO 3D'}", kind="env", estimate_bytes=need,
             needed_for="Instalar en otra PC", recommended=False, script="make_offline_pack.ps1",
-            script_args=args)
+            script_args=args, wait_for=wait)
         self.mgr.enqueue(comp)
         self.open_downloads.emit()
         QMessageBox.information(

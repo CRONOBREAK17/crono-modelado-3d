@@ -125,12 +125,19 @@ class DownloadManager:
             for t in self.tasks.values():
                 if running >= MAX_PARALLEL:
                     break
-                if t.status == "en cola" and not t._pause.is_set():
+                if t.status == "en cola" and not t._pause.is_set() and not self._waiting(t):
                     t.status = "descargando" if t.comp.kind != "env" else "instalando"
                     t.started = time.time()
                     threading.Thread(target=self._run, args=(t,), daemon=True,
                                      name=f"dl-{t.comp.id}").start()
                     running += 1
+
+    def _waiting(self, t: Task) -> bool:
+        """¿Hay descargas previas (wait_for) todavía en curso? Mientras, la tarea sigue en cola."""
+        pend = [d.comp.name for i in t.comp.wait_for if (d := self.tasks.get(i)) and d.active]
+        if pend:
+            t.message = "Esperando a que terminen: " + ", ".join(pend)
+        return bool(pend)
 
     def _run(self, t: Task) -> None:
         try:
@@ -159,6 +166,9 @@ class DownloadManager:
                 except Exception:
                     pass
             self._schedule()
+            if t.status in ("completado", "error", "cancelado"):
+                # Una tarea en espera (paquete USB) puede depender de ésta: volver a mirar.
+                threading.Timer(0.5, self._schedule).start()
 
     # ------------------------------------------------------- descargas
     def _run_files(self, t: Task) -> None:
@@ -244,6 +254,10 @@ class DownloadManager:
 
     # ------------------------------------------------- entorno de IA
     def _run_env(self, t: Task) -> None:
+        failed = [d.comp.name for i in t.comp.wait_for
+                  if (d := self.tasks.get(i)) and d.status != "completado" and not d.comp.installed()]
+        if failed:
+            raise RuntimeError("No se completó: " + ", ".join(failed) + ". Reanúdalo y vuelve a crear el paquete.")
         script = ROOT / (t.comp.script or "setup_gpu.ps1")
         if not script.exists():
             raise RuntimeError(f"No encuentro {script}")
