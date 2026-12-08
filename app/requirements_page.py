@@ -86,9 +86,20 @@ class RequirementsPage(QWidget):
         lay.addWidget(sub)
 
         # ---- Tu PC
-        sec = QLabel("Tu PC")
-        sec.setObjectName("section")
-        lay.addWidget(sec)
+        # Colapsado al abrir: sólo el título con un resumen; se despliega con un clic.
+        head = QHBoxLayout()
+        self.checks_toggle = QPushButton("▸  Tu PC")
+        self.checks_toggle.setObjectName("section")
+        self.checks_toggle.setFlat(True)
+        self.checks_toggle.setCursor(Qt.PointingHandCursor)
+        self.checks_toggle.setToolTip("Mostrar u ocultar la revisión de tu PC")
+        self.checks_toggle.clicked.connect(lambda: self._set_checks_open(not self.checks_card.isVisible()))
+        self.checks_summary = QLabel("Analizando tu PC…")
+        self.checks_summary.setObjectName("muted")
+        head.addWidget(self.checks_toggle)
+        head.addWidget(self.checks_summary)
+        head.addStretch(1)
+        lay.addLayout(head)
         self.checks_card = QFrame()
         self.checks_card.setObjectName("card")
         self.checks_grid = QGridLayout(self.checks_card)
@@ -98,10 +109,13 @@ class RequirementsPage(QWidget):
         lay.addWidget(self.checks_card)
         recheck = QPushButton("Volver a revisar")
         recheck.clicked.connect(self.run_checks)
-        row = QHBoxLayout()
+        self.recheck_row = QWidget()
+        row = QHBoxLayout(self.recheck_row)
+        row.setContentsMargins(0, 0, 0, 0)
         row.addStretch(1)
         row.addWidget(recheck)
-        lay.addLayout(row)
+        lay.addWidget(self.recheck_row)
+        self._set_checks_open(False)
 
         # ---- Carpeta de modelos y GPU
         sec3 = QLabel("Carpeta de modelos y GPU")
@@ -328,6 +342,21 @@ class RequirementsPage(QWidget):
                 b.clicked.connect(lambda _=False, u=ch.link: QDesktopServices.openUrl(QUrl(u)))
                 self.checks_grid.addWidget(b, r, 3)
         self.checks_grid.setColumnStretch(2, 1)
+        chs = self.checks or []
+        bad = [c.name for c in chs if c.status == "fail"]
+        warn = [c.name for c in chs if c.status == "warn"]
+        ok = len(chs) - len(bad) - len(warn)
+        parts = [f"<span style='color:{p['ok']}'>✔ {ok} bien</span>"]
+        if warn:
+            parts.append(f"<span style='color:{p['warn']}'>⚠ {', '.join(warn)}</span>")
+        if bad:
+            parts.append(f"<span style='color:{p['err']}'>✖ falta: {', '.join(bad)}</span>")
+        self.checks_summary.setText(" · ".join(parts))
+
+    def _set_checks_open(self, show: bool) -> None:
+        self.checks_card.setVisible(show)
+        self.recheck_row.setVisible(show)
+        self.checks_toggle.setText(("▾" if show else "▸") + "  Tu PC")
 
     def _render_locations(self):
         self._loc_state = {}

@@ -82,6 +82,9 @@ QLabel#chip {{ color:{p['muted']}; background:{p['glass2']}; border:1px solid {p
 QLabel#title {{ font-size:19pt; font-weight:600; color:{p['text']}; }}
 QLabel#subtitle {{ font-size:10.5pt; color:{p['muted']}; }}
 QLabel#section {{ font-size:12pt; font-weight:600; color:{p['accent']}; padding-top:6px; }}
+QPushButton#section {{ font-size:12pt; font-weight:600; color:{p['accent']}; padding:6px 0 0 0;
+    border:none; background:transparent; text-align:left; }}
+QPushButton#section:hover {{ color:{p['text']}; }}
 QLabel#paneTitle {{ font-size:13pt; font-weight:600; color:{p['text']}; }}
 QLabel#paneSub {{ color:{p['muted']}; }}
 QLabel#kicker {{ font-size:8pt; font-weight:700; letter-spacing:2px; color:{p['accent']}; }}
