@@ -35,7 +35,7 @@ MESH_EXT = {".glb", ".gltf", ".obj", ".fbx", ".ply", ".stl"}
 
 INSTRUCTIONS = """\
 CRONO MODELADO 3D genera modelos 3D en la PC del usuario (como Meshy o Tripo, pero local).
-Flujo normal: generate_from_image o generate_from_text -> (opcional) remesh_model, texture_model,
+Flujo normal: generate_from_image o generate_from_text -> (opcional) make_game_ready, bake_low_poly, separate_parts, remesh_model, texture_model,
 upscale_texture, high_poly, rig_model -> export_model para dejar GLB/FBX/OBJ/.blend en una carpeta.
 - Cada paso devuelve un job_id. Los pasos siguientes reciben ese job_id en `model` (o la ruta de un
   archivo .glb/.fbx/.obj del disco).
@@ -238,7 +238,7 @@ async def crono3d_status() -> dict:
 async def generate_from_image(image_path: str, engine: str = "auto", texture: bool = True,
                               seed: int = 1234, steps: int = 30, octree_resolution: int = 256,
                               left_image: str = "", back_image: str = "", right_image: str = "",
-                              wait_seconds: float = 120, ctx: Context | None = None) -> dict:
+                              variation: int = 0, wait_seconds: float = 120, ctx: Context | None = None) -> dict:
     """Imagen a 3D: crea un modelo con textura desde una foto o dibujo del disco (png/jpg/webp).
 
     engine: "auto" (GPU si hay; si no, CPU), "hunyuan21" (GPU, más calidad), "hunyuan2mini" (GPU,
@@ -247,12 +247,14 @@ async def generate_from_image(image_path: str, engine: str = "auto", texture: bo
     left_image / back_image / right_image (opcionales): fotos del mismo objeto desde su lado izquierdo
     (su izquierda), su espalda y su lado derecho, misma pose y distancia. Mejoran mucho la forma por
     detrás y los lados: en GPU con Hunyuan3D 2mv (si está descargado), en CPU recortando TripoSR
-    con las siluetas y pintando cada lado con su foto. """
+    con las siluetas y pintando cada lado con su foto.
+    variation: 0, 1, 2… para otra versión de la misma imagen (en GPU sube la semilla; en CPU cambia el
+    encuadre y el umbral de TripoSR, que no usa semilla). Lanza varias y elige la mejor. """
     p = Path(image_path).expanduser()
     if not p.is_file():
         raise FileNotFoundError(f"No existe la imagen {p}")
-    params = {"engine": engine, "texture": texture, "seed": seed, "steps": steps,
-              "octree_resolution": octree_resolution}
+    params = {"engine": engine, "texture": texture, "seed": seed + int(variation), "steps": steps,
+              "octree_resolution": octree_resolution, "variation": int(variation)}
     files, order = [p], ["front"]
     for view, path in (("left", left_image), ("back", back_image), ("right", right_image)):
         if path:
@@ -325,6 +327,54 @@ async def remesh_model(model: str, mode: str = "decimate", target_faces: int = 1
     params, files = _model_source(model)
     params.update(mode=mode, target_faces=int(target_faces), symmetry=symmetry)
     return await _submit("remesh", params, files, _clamp_wait(wait_seconds), ctx)
+
+
+@tool()
+async def make_game_ready(model: str, name: str = "Modelo", clean: bool = True, symmetry: str = "",
+                          open_height: float = 0.0, open_auto: bool = False, wall_thickness: float = 0.02, height_m: float = 0.0,
+                          lods: int = 3, wait_seconds: float = 120, ctx: Context | None = None) -> dict:
+    """Deja el modelo listo para el motor en un paso (Blender, sin GPU), conservando la textura.
+
+    clean: une vértices, rellena huecos y arregla normales. symmetry: "" | "+x" | "-x" (copia ese lado
+    sobre el otro). open_height: 0 = no; 0.5–0.99 = corta por arriba a esa fracción de la altura y
+    vacía el objeto (botes, tazas, macetas: la IA siempre los cierra). open_auto: True = busca la tapa
+    que inventó la IA y corta justo debajo siguiendo su inclinación (recomendado). wall_thickness: grosor de pared
+    en fracción del tamaño. height_m: escala a ese alto real en metros (0 = igual). Pivote en la base.
+    lods: 0–3 copias reducidas (50 %, 25 %, 12 %); salen como lod1..lod3 y juntas en un FBX _LOD0.._LODn.
+    """
+    if symmetry not in ("", "+x", "-x"):
+        raise ValueError("symmetry debe ser '', '+x' o '-x'")
+    params, files = _model_source(model)
+    params.update(name=name, clean=clean, fill_holes=clean, symmetry=symmetry, open_height=float(open_height),
+                  open_auto=bool(open_auto), wall_thickness=float(wall_thickness), height_m=float(height_m), lods=int(lods))
+    return await _submit("gameready", params, files, _clamp_wait(wait_seconds), ctx)
+
+
+@tool()
+async def bake_low_poly(model: str, target_faces: int = 10000, quads: bool = False, resolution: int = 2048,
+                        maps: list[str] | None = None, name: str = "Modelo", wait_seconds: float = 120,
+                        ctx: Context | None = None) -> dict:
+    """Crea un low poly para el juego y le hornea texturas PBR desde el modelo actual (Cycles: GPU si
+    hay, si no CPU). maps: cualquiera de "basecolor", "normal", "ao", "roughness", "metallic" (todas
+    por defecto). quads: rehacer en quads con QuadriFlow en vez de reducir. resolution: 1024/2048/4096.
+    Devuelve el GLB, un FBX y los PNG (T_BaseColor_2k.png…; export_model les antepone el nombre)."""
+    params, files = _model_source(model)
+    params.update(target_faces=int(target_faces), quads=bool(quads), resolution=int(resolution),
+                  name=name, maps=maps or ["basecolor", "normal", "ao", "roughness", "metallic"])
+    return await _submit("bake", params, files, _clamp_wait(wait_seconds), ctx)
+
+
+@tool()
+async def separate_parts(model: str, parts: int = 0, remove: list[int] | None = None, wait_seconds: float = 120,
+                         ctx: Context | None = None) -> dict:
+    """Separa el modelo en piezas cortando por sus pliegues (tapa, cuerpo, asas, ruedas…), sin IA.
+
+    parts: 0 = automático, o el número de piezas. remove: números de pieza a quitar (1 = la más grande),
+    p. ej. la tapa que la IA pegó a un bote. Devuelve parts.glb (una pieza por nodo, con textura),
+    parte_N.glb sueltas y parts_preview.glb (cada pieza de un color). """
+    params, files = _model_source(model)
+    params.update(parts=int(parts), remove=[int(x) for x in (remove or [])])
+    return await _submit("parts", params, files, _clamp_wait(wait_seconds), ctx)
 
 
 @tool()

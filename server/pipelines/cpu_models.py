@@ -147,21 +147,29 @@ def _prep(rgba_path: Path, ratio: float = 0.85):
     return Image.fromarray((rgb * 255).astype(np.uint8))
 
 
+# TripoSR siempre da lo mismo con la misma imagen (no usa semilla). Para "variaciones" en CPU se
+# cambia el encuadre (cuánto ocupa el objeto) y el umbral de densidad: formas distintas de verdad.
+VARIATIONS = [(0.85, 25.0), (0.75, 25.0), (0.92, 25.0), (0.85, 18.0), (0.85, 32.0), (0.7, 22.0),
+              (0.95, 30.0), (0.8, 28.0)]
+
+
 def triposr(rgba_path: Path, out_path: Path, resolution: int = 256, texture_size: int = 1024,
-            progress=None) -> Path:
+            progress=None, variation: int = 0) -> Path:
     """Imagen (con fondo quitado) → GLB texturizado. Unos minutos en CPU."""
     import torch
 
     say = progress or (lambda *_: None)
     t0 = time.time()
     model = _tsr()
-    img = _prep(rgba_path)
-    say(0.35, "Prediciendo el volumen 3D (TripoSR en CPU)")
+    ratio, threshold = VARIATIONS[int(variation) % len(VARIATIONS)]
+    img = _prep(rgba_path, ratio)
+    say(0.35, "Prediciendo el volumen 3D (TripoSR en CPU)" + (f", variación {variation}" if variation else ""))
     with torch.no_grad():
         scene_codes = model([img], device="cpu")
     say(0.6, f"Extrayendo la malla (rejilla {resolution}³)")
     with torch.no_grad():
-        mesh = model.extract_mesh(scene_codes, has_vertex_color=False, resolution=resolution)[0]
+        mesh = model.extract_mesh(scene_codes, has_vertex_color=False, resolution=resolution,
+                                  threshold=threshold)[0]
 
     say(0.72, f"Desplegando UV y horneando textura {texture_size}px")
     try:
@@ -169,7 +177,8 @@ def triposr(rgba_path: Path, out_path: Path, resolution: int = 256, texture_size
     except Exception as exc:  # sin OpenGL: colores por vértice
         say(0.8, f"Sin horneado OpenGL ({exc.__class__.__name__}); uso colores por vértice")
         with torch.no_grad():
-            mesh = model.extract_mesh(scene_codes, has_vertex_color=True, resolution=resolution)[0]
+            mesh = model.extract_mesh(scene_codes, has_vertex_color=True, resolution=resolution,
+                                      threshold=threshold)[0]
         out = mesh
     _orient(out).export(out_path)
     say(0.95, f"Malla lista en {time.time() - t0:.0f} s")

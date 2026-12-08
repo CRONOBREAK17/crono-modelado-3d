@@ -11,3 +11,4 @@ fast-simplification
 PySide6==6.10.3  # 6.12.1: QtWebEngine se cierra al dibujar modelos en Intel Iris Xe
 pytest
 mcp
+xatlas

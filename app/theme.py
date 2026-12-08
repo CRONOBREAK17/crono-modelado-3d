@@ -132,7 +132,7 @@ QToolButton#downloads[active="true"] {{ background:{grad}; color:#ffffff; border
 QTabWidget::pane {{ border:none; top:4px; }}
 QTabWidget::tab-bar {{ alignment:left; }}
 QTabBar {{ background:transparent; }}
-QTabBar::tab {{ background:transparent; color:{p['muted']}; padding:7px 11px; margin:0 2px 0 0;
+QTabBar::tab {{ background:transparent; color:{p['muted']}; padding:7px 8px; margin:0 1px 0 0;
     border-radius:12px; border:1px solid transparent; }}
 QTabBar::tab:hover {{ color:{p['text']}; background:{p['hover']}; }}
 QTabBar::tab:selected {{ background:{grad}; color:#ffffff; font-weight:600; }}

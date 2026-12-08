@@ -133,9 +133,10 @@ def image_to_3d(ctx, params: dict) -> None:
         ctx.add_output("image", clean)
         ctx.progress(0.15, "Cargando TripoSR en CPU (la primera vez tarda más)")
         cm.triposr(clean, out, resolution=int(params.get("cpu_resolution") or params.get("octree_resolution") or 256),
-                   texture_size=int(params.get("texture_resolution", 1024)), progress=ctx.progress)
+                   texture_size=int(params.get("texture_resolution", 1024)), progress=ctx.progress,
+                   variation=int(params.get("variation", 0)))
         finish_mesh(ctx, out)
-        ctx.progress(1.0, "Listo (CPU, TripoSR)")
+        ctx.progress(1.0, "Listo (CPU, TripoSR" + (f", variación {params['variation']})" if params.get("variation") else ")"))
         return
 
     if not use_gpu(engine):
@@ -280,6 +281,129 @@ def remesh(ctx, params: dict) -> None:
     ctx.progress(1.0, "Listo")
 
 
+# -------------------------------------------------------------- game-ready
+def gameready(ctx, params: dict) -> None:
+    """Limpieza, simetría, abrir/vaciar, pivote/escala y LODs en un paso (Blender, sin GPU)."""
+    mesh_path = resolve_input(ctx, params)
+    out = ctx.dir / "gameready.glb"
+    fbx = ctx.dir / "gameready_lods.fbx"
+    lods = max(0, min(3, int(params.get("lods", 3))))
+    ctx.progress(0.1, "Preparando para el juego (Blender)")
+    res = blender_ops.run("gameready.py", {
+        "input": str(mesh_path), "output": str(out), "fbx_output": str(fbx),
+        "name": str(params.get("name") or "Modelo"), "target": params.get("target", "ue5"),
+        "clean": bool(params.get("clean", True)), "fill_holes": bool(params.get("fill_holes", True)),
+        "symmetry": params.get("symmetry") or "", "open_height": float(params.get("open_height") or 0),
+        "open_auto": bool(params.get("open_auto")),
+        "wall_thickness": float(params.get("wall_thickness") or 0.02),
+        "pivot_base": bool(params.get("pivot_base", True)), "height_m": float(params.get("height_m") or 0),
+        "lods": lods,
+    })
+    finish_mesh(ctx, out)
+    for i, f in enumerate(res.get("lod_files") or [], start=1):
+        ctx.add_output(f"lod{i}", Path(f))
+    ctx.add_output("fbx", fbx)
+    ctx.job.params["_lod_triangles"] = res.get("lods")
+    tri = " / ".join(f"{n:,}" for n in res.get("lods") or [])
+    ctx.progress(1.0, "Listo: " + ", ".join(res.get("steps") or ["sin cambios"]) + (f" · LODs {tri} triángulos" if lods else ""))
+
+
+# ------------------------------------------------------- horneado PBR
+def _low_with_uv(high_path: Path, target: int, out: Path) -> bool:
+    """Low poly reducido con UV de xatlas (islas grandes y limpias). False si falta xatlas."""
+    try:
+        import fast_simplification
+        import numpy as np
+        import xatlas
+    except ImportError:
+        return False
+    m = load_mesh(high_path)
+    m.merge_vertices(merge_tex=True, merge_norm=True)
+    v = np.asarray(m.vertices, np.float32)
+    f = np.asarray(m.faces)
+    if len(f) > target:
+        v, f = fast_simplification.simplify(v, f, target_reduction=1 - target / len(f))
+    vm, idx, uv = xatlas.parametrize(v, f)
+    trimesh.Trimesh(v[vm], idx, process=False, visual=trimesh.visual.TextureVisuals(uv=uv)).export(str(out))
+    return True
+
+
+def bake(ctx, params: dict) -> None:
+    """Low poly para el juego con color, normal, AO, rugosidad y metálico horneados del modelo actual."""
+    high = resolve_input(ctx, params)
+    target = int(params.get("target_faces", 10000))
+    quads = bool(params.get("quads", False))
+    res = int(params.get("resolution", 2048))
+    name = str(params.get("name") or "Modelo")
+    out = ctx.dir / "baked_low.glb"
+    fbx = ctx.dir / "baked_low.fbx"
+    args = {"input": str(high), "output": str(out), "fbx_output": str(fbx), "texture_dir": str(ctx.dir / "textures"),
+            "resolution": res, "name": name, "target_faces": target, "quads": quads,
+            "target": params.get("target", "ue5"),
+            "maps": params.get("maps") or ["basecolor", "normal", "ao", "roughness", "metallic"]}
+    if not quads:
+        ctx.progress(0.05, f"Reduciendo a ~{target:,} triángulos y desplegando UV")
+        low_in = ctx.dir / "low_uv.glb"
+        if _low_with_uv(high, target, low_in):
+            args["low"] = str(low_in)
+    ctx.progress(0.2, f"Horneando mapas PBR {res // 1024}K con Cycles (GPU si hay, si no CPU)")
+    r = blender_ops.run("bake_lowpoly.py", args, timeout=3600)
+    finish_mesh(ctx, out)
+    ctx.add_output("fbx", fbx)
+    maps = {m: Path(p) for m, p in (r.get("maps") or {}).items()}
+    for m, p in maps.items():
+        ctx.add_output(f"tex_{m}", p)
+    if {"ao", "roughness", "metallic"} & set(maps):
+        # ORM empaquetado (R=AO, G=rugosidad, B=metálico): lo que usa el material de UE5 directamente.
+        from PIL import Image
+
+        def chan(key, default):
+            return Image.open(maps[key]).convert("L") if key in maps else Image.new("L", (res, res), default)
+
+        orm = Image.merge("RGB", (chan("ao", 255), chan("roughness", 200), chan("metallic", 0)))
+        op = ctx.dir / "textures" / f"T_ORM_{res // 1024}k.png"
+        orm.save(op)
+        ctx.add_output("tex_orm", op)
+    ctx.progress(1.0, f"Listo: low poly de {r.get('triangles', 0):,} triángulos con {len(r.get('maps') or {})} mapas "
+                      f"{res // 1024}K (horneado en {r.get('device')})")
+
+
+# ------------------------------------------------------------- partes
+def separate_parts(ctx, params: dict) -> None:
+    """Separa el modelo en partes (tapa, cuerpo, ruedas…) por sus pliegues. Sin IA: CPU o GPU igual.
+
+    parts: 0 = automático, o cuántas partes. remove: números de parte a quitar (1 = la más grande)."""
+    from . import parts as P
+
+    mesh_path = resolve_input(ctx, params)
+    ctx.progress(0.1, "Buscando los pliegues entre piezas")
+    mesh = load_mesh(mesh_path)
+    labels = P.segment(mesh, parts=int(params.get("parts") or 0),
+                       concavity=float(params.get("concavity") or 1.0))
+    pieces = P.split(mesh, labels)
+    remove = {int(x) for x in (params.get("remove") or [])}
+    keep = [(i + 1, p) for i, p in enumerate(pieces) if (i + 1) not in remove]
+    if not keep:
+        raise ValueError("No puedes quitar todas las partes.")
+    ctx.progress(0.7, f"Guardando {len(keep)} partes")
+    scene = trimesh.Scene()
+    for n, p in keep:
+        scene.add_geometry(p, node_name=f"Parte_{n}", geom_name=f"Parte_{n}")
+        part_path = ctx.dir / f"parte_{n}.glb"
+        p.export(str(part_path), file_type="glb")
+        ctx.add_output(f"part_{n}", part_path)
+    out = ctx.dir / "parts.glb"
+    scene.export(str(out), file_type="glb")
+    finish_mesh(ctx, out)
+    prev = ctx.dir / "parts_preview.glb"
+    P.preview([p for _, p in keep]).export(str(prev), file_type="glb")
+    ctx.add_output("preview", prev)
+    share = [round(100 * p.area / mesh.area) for _, p in keep]
+    ctx.job.params["_parts"] = [{"n": n, "faces": len(p.faces), "area_pct": a} for (n, p), a in zip(keep, share)]
+    gone = f" · quitadas: {', '.join(map(str, sorted(remove)))}" if remove else ""
+    ctx.progress(1.0, f"Listo: {len(pieces)} partes ({', '.join(f'{n}: {a}%' for (n, _), a in zip(keep, share))}){gone}")
+
+
 # -------------------------------------------------------------------- rig
 ANIM_CLIPS = ("idle", "walk", "run", "jump", "climb", "swim", "fly", "crawl", "flex")
 SPECIES = ("auto", "humanoid", "quadruped", "bird", "snake", "fish", "spider", "insect", "dragon", "generic")
@@ -350,7 +474,8 @@ def export(ctx, params: dict) -> None:
         for tex in sorted(texdir.glob("T_*.png")):
             p = dst / f"{name}_{tex.name}"
             shutil.copy(tex, p)
-            kind = tex.stem.split("_")[1].lower()
+            parts = tex.stem.split("_")  # T_BaseColor_2k, T_NormalBaked_4k…
+            kind = (parts[-2] if len(parts) > 2 and parts[-1][:-1].isdigit() else parts[1]).lower()
             maps[kind] = p
             ctx.add_output(f"tex_{kind}", p)
         done.append("texturas PNG")
@@ -540,6 +665,9 @@ RUNNERS = {
     "texture_upscale": texture_upscale,
     "upres": upres,
     "remesh": remesh,
+    "gameready": gameready,
+    "bake": bake,
+    "parts": separate_parts,
     "rig": rig,
     "export": export,
 }

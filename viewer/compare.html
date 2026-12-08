@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Comparar modelos</title>
+<style>
+  :root { --bg:#07060f; --text:#ece9ff; --accent:#00e5ff; --accent2:#b026ff; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 12px "Segoe UI", sans-serif; overflow: hidden; }
+  #c { width: 100%; height: 100%; display: block; }
+  .lab { position: absolute; padding: 5px 9px; background: rgba(14,12,31,.7); border: 1px solid rgba(255,255,255,.1);
+         border-radius: 9px; pointer-events: none; backdrop-filter: blur(8px); line-height: 1.35; }
+  .lab b { color: var(--accent); font-weight: 600; }
+  #tools { position: absolute; right: 10px; top: 10px; display: flex; gap: 6px; }
+  #tools button { background: rgba(255,255,255,.04); color: var(--text); border: 1px solid rgba(255,255,255,.14); border-radius: 10px; padding: 6px 11px; cursor: pointer; font: inherit; }
+  #tools button.on { background: linear-gradient(90deg, var(--accent), var(--accent2)); border-color: transparent; color: #fff; }
+  .sep { position: absolute; background: rgba(140,120,255,.25); }
+</style>
+<script type="importmap">
+{ "imports": { "three": "./vendor/three.module.js", "three/addons/": "./vendor/jsm/" } }
+</script>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="tools">
+  <button id="bWire">Malla</button>
+  <button id="bTex" class="on">Textura</button>
+  <button id="bRot">Girar</button>
+</div>
+<script type="module">
+// Hasta 4 modelos lado a lado con UNA cámara compartida: al girar uno, giran todos igual.
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+const canvas = document.getElementById('c');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(window.devicePixelRatio);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.setScissorTest(true);
+const env = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
+const camera = new THREE.PerspectiveCamera(40, 1, 0.01, 100);
+camera.position.set(1.3, 0.8, 1.9);
+const controls = new OrbitControls(camera, canvas);
+controls.enableDamping = true;
+controls.target.set(0, 0, 0);
+const loader = new GLTFLoader();
+const cells = [];
+let wire = false, tex = true;
+
+function theme(bg) {
+  for (const c of cells) c.scene.background = new THREE.Color(bg);
+}
+
+function layout() {
+  const n = cells.length || 1;
+  const cols = n <= 2 ? n : 2, rows = Math.ceil(n / cols);
+  const W = canvas.clientWidth, H = canvas.clientHeight;
+  renderer.setSize(W, H, false);
+  document.querySelectorAll('.sep').forEach(e => e.remove());
+  cells.forEach((c, i) => {
+    const col = i % cols, row = Math.floor(i / cols);
+    c.rect = { x: col * W / cols, y: row * H / rows, w: W / cols, h: H / rows };
+    c.label.style.left = (c.rect.x + 10) + 'px';
+    c.label.style.top = (c.rect.y + 10) + 'px';
+  });
+  for (let k = 1; k < cols; k++) {
+    const s = document.createElement('div'); s.className = 'sep';
+    Object.assign(s.style, { left: (k * W / cols) + 'px', top: 0, width: '1px', height: H + 'px' }); document.body.appendChild(s);
+  }
+  for (let k = 1; k < rows; k++) {
+    const s = document.createElement('div'); s.className = 'sep';
+    Object.assign(s.style, { top: (k * H / rows) + 'px', left: 0, height: '1px', width: W + 'px' }); document.body.appendChild(s);
+  }
+}
+
+function applyModes() {
+  for (const c of cells) c.root && c.root.traverse(o => {
+    if (!o.isMesh) return;
+    for (const m of [].concat(o.material)) {
+      if (!('orig' in m.userData)) m.userData.orig = m.map;
+      m.wireframe = wire; m.map = tex ? m.userData.orig : null; m.needsUpdate = true;
+    }
+  });
+}
+
+window.compare = function (items, bg) {
+  for (const c of cells) c.label.remove();
+  cells.length = 0;
+  items.slice(0, 4).forEach(it => {
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(bg || 0x07060f);
+    scene.environment = env;
+    const sun = new THREE.DirectionalLight(0xffffff, 1.2); sun.position.set(3, 5, 4); scene.add(sun);
+    const grid = new THREE.GridHelper(2, 10, 0x5b2bbd, 0x1b1640);
+    grid.position.y = -0.5;
+    scene.add(grid);
+    const label = document.createElement('div'); label.className = 'lab';
+    label.innerHTML = `<b>${it.label || ''}</b><br>Cargando…`;
+    document.body.appendChild(label);
+    const cell = { scene, label, root: null };
+    cells.push(cell);
+    loader.load(it.url, g => {
+      const root = g.scene;
+      // Mismo tamaño para todos (cabe en 1 m) y apoyado en la rejilla: se comparan formas, no escalas.
+      const box = new THREE.Box3().setFromObject(root);
+      const size = box.getSize(new THREE.Vector3()), ctr = box.getCenter(new THREE.Vector3());
+      const s = 1 / (Math.max(size.x, size.y, size.z) || 1);
+      root.scale.setScalar(s);
+      root.position.set(-ctr.x * s, -box.min.y * s - 0.5, -ctr.z * s);
+      scene.add(root);
+      cell.root = root;
+      let tris = 0;
+      root.traverse(o => { if (o.isMesh) { const q = o.geometry; tris += q.index ? q.index.count / 3 : q.attributes.position.count / 3; } });
+      label.innerHTML = `<b>${it.label || ''}</b><br>${Math.round(tris).toLocaleString()} triángulos`;
+      applyModes();
+    }, undefined, e => { label.innerHTML = `<b>${it.label || ''}</b><br>Error: ${e.message}`; });
+  });
+  layout();
+};
+
+function toggle(id, fn) {
+  const b = document.getElementById(id);
+  b.onclick = () => { b.classList.toggle('on'); fn(b.classList.contains('on')); };
+}
+toggle('bWire', v => { wire = v; applyModes(); });
+toggle('bTex', v => { tex = v; applyModes(); });
+toggle('bRot', v => { controls.autoRotate = v; });
+window.addEventListener('resize', layout);
+
+renderer.setAnimationLoop(() => {
+  controls.update();
+  const H = canvas.clientHeight;
+  for (const c of cells) {
+    const r = c.rect; if (!r) continue;
+    camera.aspect = r.w / r.h; camera.updateProjectionMatrix();
+    renderer.setViewport(r.x, H - r.y - r.h, r.w, r.h);
+    renderer.setScissor(r.x, H - r.y - r.h, r.w, r.h);
+    renderer.render(c.scene, camera);
+  }
+});
+
+const h = decodeURIComponent(location.hash.slice(1));
+if (h) { try { const d = JSON.parse(h); window.compare(d.items, d.bg); } catch (e) { console.error(e); } }
+</script>
+</body>
+</html>

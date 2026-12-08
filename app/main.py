@@ -6,6 +6,7 @@ responde, la app lo arranca sola.
 from __future__ import annotations
 
 import json
+from urllib.parse import quote
 import os
 import subprocess
 import sys
@@ -41,6 +42,9 @@ KIND_LABEL = {
     "texture_upscale": "Mejorar textura",
     "upres": "High poly",
     "remesh": "Remesh",
+    "gameready": "Game-ready",
+    "bake": "Horneado PBR",
+    "parts": "Partes",
     "rig": "Rig",
     "export": "Exportar",
 }
@@ -52,6 +56,8 @@ TAB_INFO = {
     "texture": ("TEXTURA", "Pinta y mejora", "Texturiza el modelo actual y súbelo a 4K u 8K con mapas PBR."),
     "remesh": ("OPTIMIZAR Y DETALLAR", "Remesh, retopología y high poly",
                "Baja polígonos para el juego, rehaz la malla en quads o sube un low poly a high poly."),
+    "game": ("LISTO PARA EL JUEGO", "Game-ready en un clic",
+             "Limpia, abre o vacía, centra, escala, crea LODs y hornea un low poly con texturas PBR."),
     "rig": ("ESQUELETO", "Rig y animación", "Humanoides, animales, aves, serpientes, peces, arañas, insectos o dragones."),
     "export": ("EXPORTAR", "Lleva tu modelo al motor", "GLB, OBJ, FBX, .blend o un paquete que se importa solo en UE5."),
 }
@@ -458,11 +464,13 @@ class MainWindow(QMainWindow):
 
         # Izquierda: herramientas
         self.tabs = QTabWidget()
-        self.tabs.setMinimumWidth(400)
+        self.tabs.setMinimumWidth(420)
+        self.tabs.tabBar().setUsesScrollButtons(True)
         self.tabs.addTab(self._page(self._tab_image(), *TAB_INFO["image"]), "Imagen")
         self.tabs.addTab(self._page(self._tab_text(), *TAB_INFO["text"]), "Texto")
         self.tabs.addTab(self._page(self._tab_texture(), *TAB_INFO["texture"]), "Textura")
         self.tabs.addTab(self._page(self._tab_remesh(), *TAB_INFO["remesh"]), "Remesh")
+        self.tabs.addTab(self._page(self._tab_game(), *TAB_INFO["game"]), "Juego")
         self.tabs.addTab(self._page(self._tab_rig(), *TAB_INFO["rig"]), "Rig")
         self.tabs.addTab(self._page(self._tab_export(), *TAB_INFO["export"]), "Exportar")
 
@@ -501,6 +509,7 @@ class MainWindow(QMainWindow):
         head.setObjectName("paneTitle")
         rl.addWidget(head)
         self.job_list = QListWidget()
+        self.job_list.setSelectionMode(QListWidget.ExtendedSelection)  # Ctrl/Shift para comparar
         self.job_list.currentItemChanged.connect(self._on_job_selected)
         rl.addWidget(self.job_list, 1)
         self.progress = QProgressBar()
@@ -514,9 +523,14 @@ class MainWindow(QMainWindow):
         self.btn_use.clicked.connect(self._use_selected)
         self.btn_folder = QPushButton("Abrir carpeta")
         self.btn_folder.clicked.connect(self._open_job_folder)
+        self.btn_compare = QPushButton("Comparar")
+        self.btn_compare.clicked.connect(self._toggle_compare)
         btns.addWidget(self.btn_use)
         btns.addWidget(self.btn_folder)
         rl.addLayout(btns)
+        rl.addWidget(self.btn_compare)
+        self._comparing = False
+        self._current_url = ""
         right.setMinimumWidth(300)
 
         left = QWidget()
@@ -646,11 +660,19 @@ class MainWindow(QMainWindow):
         self.img_seed.setRange(0, 2**31 - 1)
         self.img_seed.setValue(1234)
         f.addRow("Semilla", self.img_seed)
+        self.img_variants = QSpinBox()
+        self.img_variants.setRange(1, 8)
+        self.img_variants.setValue(1)
+        self.img_variants.setSuffix(" resultado(s)")
+        f.addRow("Variaciones", self.img_variants)
         b = QPushButton("Generar modelo 3D")
         b.setMinimumHeight(38)
         b.setObjectName("primary")
         b.clicked.connect(self.run_image)
         f.addRow(b)
+        bb = QPushButton("Lote: carpeta de imágenes…")
+        bb.clicked.connect(self.run_image_batch)
+        f.addRow(bb)
         return w
 
     def _tab_text(self) -> QWidget:
@@ -852,6 +874,94 @@ class MainWindow(QMainWindow):
          "La IA predice huesos y pesos para cualquier forma. Necesita GPU NVIDIA y el componente UniRig."),
     ]
 
+    def _tab_game(self) -> QWidget:
+        w = QWidget()
+        f = QFormLayout(w)
+        self.gr_name = QLineEdit("Modelo")
+        f.addRow("Nombre", self.gr_name)
+        self.gr_clean = QCheckBox("Limpiar y rellenar huecos")
+        self.gr_clean.setChecked(True)
+        f.addRow(self.gr_clean)
+        self.gr_sym = self._engine_combo([("Sin simetría", ""), ("Copiar lado +X sobre −X", "+x"),
+                                          ("Copiar lado −X sobre +X", "-x")])
+        f.addRow("Simetría", self.gr_sym)
+        self.gr_open = QCheckBox("Abrir y vaciar por arriba (botes, tazas, macetas)")
+        f.addRow(self.gr_open)
+        self.gr_open_h = QSpinBox()
+        self.gr_open_h.setRange(49, 99)
+        self.gr_open_h.setValue(49)
+        self.gr_open_h.setSpecialValueText("Automático (sigue la tapa)")
+        self.gr_open_h.setSuffix(" % de la altura")
+        f.addRow("Cortar a", self.gr_open_h)
+        self.gr_wall = QDoubleSpinBox()
+        self.gr_wall.setRange(0.2, 15.0)
+        self.gr_wall.setSingleStep(0.5)
+        self.gr_wall.setValue(2.0)
+        self.gr_wall.setSuffix(" % del tamaño")
+        f.addRow("Grosor de pared", self.gr_wall)
+        self.gr_open.toggled.connect(lambda on: (self.gr_open_h.setEnabled(on), self.gr_wall.setEnabled(on)))
+        self.gr_open_h.setEnabled(False)
+        self.gr_wall.setEnabled(False)
+        self.gr_height = QDoubleSpinBox()
+        self.gr_height.setRange(0.0, 500.0)
+        self.gr_height.setDecimals(2)
+        self.gr_height.setSingleStep(0.1)
+        self.gr_height.setSpecialValueText("Sin cambiar")
+        self.gr_height.setSuffix(" m")
+        f.addRow("Alto real", self.gr_height)
+        self.gr_lods = self._engine_combo([("3 LODs (50 %, 25 %, 12 %)", "3"), ("2 LODs", "2"), ("1 LOD", "1"),
+                                           ("Sin LODs", "0")])
+        f.addRow("LODs", self.gr_lods)
+        b = QPushButton("Dejar listo para el juego")
+        b.setMinimumHeight(38)
+        b.setObjectName("primary")
+        b.clicked.connect(self.run_gameready)
+        f.addRow(b)
+
+        box = QGroupBox("Low poly con texturas PBR horneadas")
+        bf = QFormLayout(box)
+        bf.setVerticalSpacing(10)
+        self.bk_faces = QSpinBox()
+        self.bk_faces.setRange(500, 500_000)
+        self.bk_faces.setSingleStep(1000)
+        self.bk_faces.setValue(10000)
+        bf.addRow("Triángulos", self.bk_faces)
+        self.bk_quads = QCheckBox("Rehacer en quads (QuadriFlow) en vez de reducir")
+        bf.addRow(self.bk_quads)
+        self.bk_res = self._engine_combo([("2K (2048)", "2048"), ("4K (4096)", "4096"), ("1K (1024)", "1024")])
+        bf.addRow("Tamaño", self.bk_res)
+        maps = QGridLayout()
+        self.bk_maps = {}
+        for i, (k, label) in enumerate((("basecolor", "Color"), ("normal", "Normal"), ("ao", "AO"),
+                                        ("roughness", "Rugosidad"), ("metallic", "Metálico"))):
+            cb = QCheckBox(label)
+            cb.setChecked(True)
+            self.bk_maps[k] = cb
+            maps.addWidget(cb, i // 3, i % 3)
+        bf.addRow(maps)
+        bb = QPushButton("Hornear low poly")
+        bb.setMinimumHeight(36)
+        bb.clicked.connect(self.run_bake)
+        bf.addRow(bb)
+        f.addRow(box)
+
+        pbox = QGroupBox("Separar en partes")
+        pf = QFormLayout(pbox)
+        pf.setVerticalSpacing(10)
+        self.pt_count = QSpinBox()
+        self.pt_count.setRange(0, 10)
+        self.pt_count.setSpecialValueText("Automático")
+        pf.addRow("Partes", self.pt_count)
+        self.pt_remove = QLineEdit()
+        self.pt_remove.setPlaceholderText("Ej: 2  (vacío = no quitar nada)")
+        pf.addRow("Quitar partes", self.pt_remove)
+        pb = QPushButton("Separar partes")
+        pb.setMinimumHeight(36)
+        pb.clicked.connect(self.run_parts)
+        pf.addRow(pb)
+        f.addRow(pbox)
+        return w
+
     def _tab_rig(self) -> QWidget:
         w = QWidget()
         f = QFormLayout(w)
@@ -1006,11 +1116,7 @@ class MainWindow(QMainWindow):
         if not img:
             QMessageBox.information(self, APP_NAME, "Elige una imagen de referencia.")
             return
-        params = {
-            "engine": self.img_engine.currentData(), "texture": self.img_texture.isChecked(),
-            "steps": self.img_steps.value(), "octree_resolution": int(self.img_octree.currentData()),
-            "seed": self.img_seed.value(),
-        }
+        params = self._image_params()
         files = [img]
         if self.img_views.isChecked():
             extra = [(k, fp.path()) for k, fp in (("left", self.img_left), ("back", self.img_back),
@@ -1018,7 +1124,49 @@ class MainWindow(QMainWindow):
             if extra:
                 files += [p for _, p in extra]
                 params["view_order"] = ["front"] + [k for k, _ in extra]
-        self._submit("image_to_3d", params, files)
+        first = None
+        for i in range(self.img_variants.value()):
+            # GPU: otra semilla; CPU (TripoSR no usa semilla): otro encuadre y umbral.
+            job = self._submit("image_to_3d", {**params, "seed": params["seed"] + i, "variation": i}, files)
+            if job is None:
+                return
+            first = first or job["id"]
+        if self.img_variants.value() > 1:
+            self._follow_job = first
+            self.statusBar().showMessage(f"{self.img_variants.value()} variaciones en cola. Al terminar, "
+                                         "selecciónalas en el historial (Ctrl + clic) y pulsa Comparar.", 12000)
+
+    def _image_params(self) -> dict:
+        return {
+            "engine": self.img_engine.currentData(), "texture": self.img_texture.isChecked(),
+            "steps": self.img_steps.value(), "octree_resolution": int(self.img_octree.currentData()),
+            "seed": self.img_seed.value(),
+        }
+
+    def run_image_batch(self):
+        folder = QFileDialog.getExistingDirectory(self, "Carpeta con imágenes")
+        if not folder:
+            return
+        imgs = sorted(p for p in Path(folder).iterdir() if p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"))
+        if not imgs:
+            QMessageBox.information(self, APP_NAME, "Esa carpeta no tiene imágenes (png, jpg, webp).")
+            return
+        n = len(imgs) * self.img_variants.value()
+        if QMessageBox.question(self, APP_NAME, f"Se pondrán en cola {n} trabajos ({len(imgs)} imágenes"
+                                f"{f' × {self.img_variants.value()} variaciones' if n > len(imgs) else ''}). "
+                                "Se hacen uno tras otro; puedes dejarlo trabajando. ¿Seguir?") != QMessageBox.Yes:
+            return
+        params = self._image_params()
+        first = None
+        for img in imgs:
+            for i in range(self.img_variants.value()):
+                job = self._submit("image_to_3d", {**params, "seed": params["seed"] + i, "variation": i,
+                                                   "batch_name": img.stem}, [img])
+                if job is None:
+                    return
+                first = first or job["id"]
+        self._follow_job = first
+        self.statusBar().showMessage(f"Lote en cola: {n} trabajos.", 12000)
 
     def run_text(self):
         prompt = self.txt_prompt.toPlainText().strip()
@@ -1051,6 +1199,46 @@ class MainWindow(QMainWindow):
         params.update(mode=self.rm_mode.currentData(), target_faces=self.rm_faces.value(),
                       symmetry=self.rm_sym.isChecked())
         self._submit("remesh", params, files)
+
+    def run_gameready(self):
+        src = self._source_params()
+        if src is None:
+            return
+        params, files = src
+        params.update(name=self._asset_name(), clean=self.gr_clean.isChecked(),
+                      fill_holes=self.gr_clean.isChecked(), symmetry=self.gr_sym.currentData(),
+                      open_height=self.gr_open_h.value() / 100 if self.gr_open.isChecked() and self.gr_open_h.value() > 49 else 0,
+                      open_auto=self.gr_open.isChecked() and self.gr_open_h.value() == 49,
+                      wall_thickness=self.gr_wall.value() / 100, height_m=self.gr_height.value(),
+                      lods=int(self.gr_lods.currentData()))
+        self._submit("gameready", params, files)
+
+    def run_bake(self):
+        src = self._source_params()
+        if src is None:
+            return
+        params, files = src
+        maps = [k for k, cb in self.bk_maps.items() if cb.isChecked()]
+        if not maps:
+            QMessageBox.information(self, APP_NAME, "Elige al menos un mapa para hornear.")
+            return
+        params.update(name=self._asset_name(), target_faces=self.bk_faces.value(), quads=self.bk_quads.isChecked(),
+                      resolution=int(self.bk_res.currentData()), maps=maps)
+        self._submit("bake", params, files)
+
+    def run_parts(self):
+        src = self._source_params()
+        if src is None:
+            return
+        params, files = src
+        import re
+        remove = [int(x) for x in re.findall(r"\d+", self.pt_remove.text())]
+        params.update(parts=self.pt_count.value(), remove=remove)
+        self._submit("parts", params, files)
+
+    def _asset_name(self) -> str:
+        import re
+        return re.sub(r"[^A-Za-z0-9_]+", "_", self.gr_name.text().strip()).strip("_") or "Modelo"
 
     def run_rig(self):
         src = self._source_params()
@@ -1135,6 +1323,7 @@ class MainWindow(QMainWindow):
 
     def _on_jobs(self, jobs: list):
         selected = self.job_list.currentItem().data(Qt.UserRole) if self.job_list.currentItem() else None
+        multi = {it.data(Qt.UserRole) for it in self.job_list.selectedItems()}
         follow = getattr(self, "_follow_job", None)
         prev = self.jobs
         self.jobs = {j["id"]: j for j in jobs}
@@ -1143,6 +1332,11 @@ class MainWindow(QMainWindow):
         self.job_list.clear()
         for j in jobs:
             label = f"{KIND_LABEL.get(j['kind'], j['kind'])} · {time.strftime('%H:%M:%S', time.localtime(j['created']))}"
+            jp = j.get("params") or {}
+            if jp.get("batch_name"):
+                label += f" · {jp['batch_name']}"
+            if jp.get("variation"):
+                label += f" · var. {jp['variation']}"
             if j["status"] == "running":
                 label += f" · {int(j['progress'] * 100)}%"
             elif j["status"] != "done":
@@ -1155,6 +1349,8 @@ class MainWindow(QMainWindow):
             want = follow if follow and follow not in prev else selected
             if j["id"] == want:
                 self.job_list.setCurrentItem(it)
+            if len(multi) > 1 and want == selected and j["id"] in multi:
+                it.setSelected(True)
         self.job_list.blockSignals(False)
         self._show_detail()
 
@@ -1260,7 +1456,8 @@ class MainWindow(QMainWindow):
         self.current_source = f"{job['id']}/mesh"
         self.current_local = None
         self.current_label.setText(f"Modelo actual: {KIND_LABEL.get(job['kind'])} ({job['id']})")
-        self._viewer_load(self.api.file_url(job["outputs"]["mesh"]))
+        # Partes: el visor las muestra cada una de un color (el modelo sigue con su textura).
+        self._viewer_load(self.api.file_url(job["outputs"].get("preview") or job["outputs"]["mesh"]))
 
     def _use_selected(self):
         it = self.job_list.currentItem()
@@ -1274,7 +1471,42 @@ class MainWindow(QMainWindow):
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(DATA_DIR / "jobs" / it.data(Qt.UserRole))))
 
     def _viewer_load(self, url: str):
+        self._current_url = url
+        if self._comparing:  # un modelo nuevo saca de la comparación
+            self._exit_compare()
+            return
         self.view.run_js(f"window.loadModel && window.loadModel({json.dumps(url)})")
+
+    def _toggle_compare(self):
+        if self._comparing:
+            self._exit_compare()
+            return
+        items = []
+        for it in self.job_list.selectedItems():
+            j = self.jobs.get(it.data(Qt.UserRole))
+            if j and "mesh" in j.get("outputs", {}):
+                p = j.get("params", {})
+                extra = f" · semilla {p['seed']}" if "seed" in p else ""
+                extra += f" · var. {p['variation']}" if p.get("variation") else ""
+                items.append({"url": self.api.file_url(j["outputs"]["mesh"]),
+                              "label": f"{KIND_LABEL.get(j['kind'], j['kind'])} {time.strftime('%H:%M', time.localtime(j['created']))}{extra}"})
+        if len(items) < 2:
+            QMessageBox.information(self, APP_NAME, "Selecciona de 2 a 4 trabajos en el historial (Ctrl + clic) "
+                                                    "y pulsa Comparar.")
+            return
+        bg = palette(self.theme_name)["viewer_bg"]
+        frag = quote(json.dumps({"items": items[:4], "bg": bg}))
+        self._comparing = True
+        self.btn_compare.setText("Salir de comparar")
+        self.view.setUrl(QUrl(f"{self.server_url}/viewer/compare.html#{frag}"))
+
+    def _exit_compare(self):
+        self._comparing = False
+        self.btn_compare.setText("Comparar")
+        url = f"{self.server_url}/viewer/"
+        if self._current_url:
+            url += "?model=" + quote(self._current_url, safe="")
+        self.view.setUrl(QUrl(url))
 
     def closeEvent(self, e):
         self.poller.stop()

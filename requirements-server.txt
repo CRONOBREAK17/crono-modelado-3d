@@ -8,3 +8,4 @@ numpy
 pillow
 scipy
 fast-simplification
+xatlas
