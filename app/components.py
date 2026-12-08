@@ -175,6 +175,22 @@ CATALOG: list[Component] = [
         recommended=False,
     ),
     Component(
+        id="parsing", kind="url", name="Partes de personaje — análisis de cuerpo",
+        description="Reconoce pelo, casco o sombrero, cara, gafas, ropa, mochila y zapatos (SCHP, licencia MIT). "
+                    "CPU o GPU.",
+        url="https://storage.googleapis.com/ailia-models/human_part_segmentation/resnet-atr.onnx",
+        dest="parsing/resnet-atr.onnx", estimate_bytes=266_969_729, needed_for="Separar personaje en partes",
+        recommended=False,
+    ),
+    Component(
+        id="pose", kind="url", name="Partes de personaje — esqueleto (DWPose)",
+        description="Encuentra hombros, codos, muñecas, dedos, rodillas y pies para cortar brazos, manos, piernas "
+                    "y pies aunque haya ropa o armadura (Apache-2.0). CPU o GPU.",
+        url="https://huggingface.co/yzd-v/DWPose/resolve/main/dw-ll_ucoco_384.onnx",
+        dest="pose/dw-ll_ucoco_384.onnx", estimate_bytes=134_399_116, needed_for="Separar personaje en partes",
+        recommended=False,
+    ),
+    Component(
         id="blender", kind="blender", name="Blender 4.2 LTS (portable)",
         description="Se usa sin ventana para exportar FBX, retopología a quads y rig.",
         estimate_bytes=int(0.42 * GB), needed_for="FBX, Remesh quads, Rig",

@@ -330,7 +330,13 @@ class MainWindow(QMainWindow):
 
     def _stop_local_server(self):
         if self.server_proc and self.server_proc.poll() is None:
-            self.server_proc.terminate()
+            if os.name == "nt":
+                # El python.exe de un venv es un lanzador que abre el intérprete real como hijo:
+                # terminate() sólo cerraba el lanzador y el servidor se quedaba vivo con el puerto.
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(self.server_proc.pid)],
+                               capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+            else:
+                self.server_proc.terminate()
             try:
                 self.server_proc.wait(5)
             except Exception:
@@ -991,13 +997,27 @@ class MainWindow(QMainWindow):
         pbox = QGroupBox("Separar en partes")
         pf = QFormLayout(pbox)
         pf.setVerticalSpacing(10)
+        self.pt_mode = self._engine_combo([("Personaje: cabeza, pelo, brazos, manos, piernas…", "character"),
+                                           ("Objeto: cortar por los pliegues", "shape")])
+        pf.addRow("Tipo", self.pt_mode)
         self.pt_count = QSpinBox()
         self.pt_count.setRange(0, 10)
         self.pt_count.setSpecialValueText("Automático")
         pf.addRow("Partes", self.pt_count)
         self.pt_remove = QLineEdit()
-        self.pt_remove.setPlaceholderText("Ej: 2  (vacío = no quitar nada)")
         pf.addRow("Quitar partes", self.pt_remove)
+        self.pt_cap = QCheckBox("Tapar los cortes (cada pieza cerrada)")
+        self.pt_cap.setChecked(True)
+        pf.addRow(self.pt_cap)
+
+        def mode_changed():
+            char = self.pt_mode.currentData() == "character"
+            pf.setRowVisible(self.pt_count, not char)
+            self.pt_cap.setVisible(char)
+            self.pt_remove.setPlaceholderText("Ej: casco, mochila, otros  (vacío = nada)" if char
+                                              else "Ej: 2  (vacío = no quitar nada)")
+        self.pt_mode.currentIndexChanged.connect(mode_changed)
+        mode_changed()
         pb = QPushButton("Separar partes")
         pb.setMinimumHeight(36)
         pb.clicked.connect(self.run_parts)
@@ -1275,8 +1295,13 @@ class MainWindow(QMainWindow):
             return
         params, files = src
         import re
-        remove = [int(x) for x in re.findall(r"\d+", self.pt_remove.text())]
-        params.update(parts=self.pt_count.value(), remove=remove)
+        if self.pt_mode.currentData() == "character":
+            remove = [PART_KEYS[k] for k in (_plain(t) for t in re.split(r"[,;]+", self.pt_remove.text()))
+                      if k in PART_KEYS]
+            params.update(mode="character", remove=remove, cap=self.pt_cap.isChecked())
+        else:
+            remove = [int(x) for x in re.findall(r"\d+", self.pt_remove.text())]
+            params.update(mode="shape", parts=self.pt_count.value(), remove=remove)
         self._submit("parts", params, files)
 
     def _asset_name(self) -> str:
@@ -1660,6 +1685,25 @@ class MainWindow(QMainWindow):
         self.view.shutdown()
         self._stop_local_server()
         super().closeEvent(e)
+
+
+def _plain(text: str) -> str:
+    import unicodedata
+
+    t = unicodedata.normalize("NFD", text.strip().lower())
+    return " ".join("".join(ch for ch in t if unicodedata.category(ch) != "Mn").split())
+
+
+# Lo que se puede escribir en «Quitar partes» (modo personaje) -> clave del servidor.
+PART_KEYS = {
+    **{k: k for k in ("cabeza", "pelo", "casco", "gafas", "torso", "falda", "mochila", "otros",
+                      "brazo_izq", "brazo_der", "mano_izq", "mano_der", "pierna_izq", "pierna_der", "pie_izq", "pie_der")},
+    "sombrero": "casco", "gorro": "casco", "gorra": "casco", "cabello": "pelo", "bolso": "mochila",
+    "armas": "otros", "arma": "otros", "capa": "otros", "lentes": "gafas", "tronco": "torso",
+    **{f"{p} {lado}": f"{p}_{s}" for p in ("brazo", "mano", "pierna", "pie")
+       for lado, s in (("izquierdo", "izq"), ("izquierda", "izq"), ("izq", "izq"),
+                       ("derecho", "der"), ("derecha", "der"), ("der", "der"))},
+}
 
 
 def main():

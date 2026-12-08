@@ -83,10 +83,19 @@ TIPS: dict[str, tuple[str, str, str, str]] = {
     "btn:Comparar": ("Comparar", "Muestra de 2 a 4 modelos lado a lado con la misma cámara.",
                      "Selecciona trabajos en el historial con Ctrl + clic y pulsa aquí. Pulsa otra vez para salir.",
                      "Todos se escalan al mismo tamaño para comparar la forma."),
+    "pt_mode": ("Tipo de separación", "Cómo se decide dónde cortar.",
+                "Personaje: cabeza, pelo, casco, gafas, torso, brazos, manos, piernas, pies, mochila y lo demás "
+                "(armas, capa) con nombre propio; sirve con ropa o armadura. Objeto: corta por los pliegues "
+                "(tapas, asas, ruedas).",
+                "Personaje usa dos modelos ligeros (descárgalos en Requisitos) y funciona en CPU o GPU."),
+    "pt_cap": ("Tapar los cortes", "Cierra el hueco que queda donde se separó cada pieza.",
+               "Déjalo activado para que cada pieza se vea sólida sola (quitar el casco no deja la cabeza hueca "
+               "por el borde).", "Lo que estaba tapado (la cabeza bajo el casco) no se inventa: sólo se cierra el borde."),
     "pt_count": ("Partes", "En cuántas piezas separar el modelo, cortando por sus pliegues.",
                  "Automático encuentra las piezas claramente pegadas (tapa, asas, ruedas). Pon un número si quieres más cortes.",
                  "El visor las pinta de colores; la parte 1 es la más grande. El modelo guarda su textura."),
-    "pt_remove": ("Quitar partes", "Números de las partes que sobran (separados por coma).",
+    "pt_remove": ("Quitar partes", "Partes que sobran, separadas por coma: números en modo objeto, "
+                  "nombres en modo personaje (casco, mochila, otros, mano izquierda…).",
                   "Primero separa y mira los colores; luego vuelve a pulsar con el número a quitar. Ej: la tapa pegada de un bote.",
                   "Los números se mantienen si no cambias «Partes»."),
     "img_engine": ("Motor de IA", "Qué modelo genera la forma 3D a partir de la imagen.",

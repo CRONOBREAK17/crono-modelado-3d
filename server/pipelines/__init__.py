@@ -372,7 +372,10 @@ def bake(ctx, params: dict) -> None:
 def separate_parts(ctx, params: dict) -> None:
     """Separa el modelo en partes (tapa, cuerpo, ruedas…) por sus pliegues. Sin IA: CPU o GPU igual.
 
-    parts: 0 = automático, o cuántas partes. remove: números de parte a quitar (1 = la más grande)."""
+    parts: 0 = automático, o cuántas partes. remove: números de parte a quitar (1 = la más grande).
+    mode: "shape" (por pliegues, cualquier objeto) | "character" (personaje: cabeza, brazos, manos…)."""
+    if params.get("mode") == "character":
+        return separate_character(ctx, params)
     from . import parts as P
 
     mesh_path = resolve_input(ctx, params)
@@ -402,6 +405,48 @@ def separate_parts(ctx, params: dict) -> None:
     ctx.job.params["_parts"] = [{"n": n, "faces": len(p.faces), "area_pct": a} for (n, p), a in zip(keep, share)]
     gone = f" · quitadas: {', '.join(map(str, sorted(remove)))}" if remove else ""
     ctx.progress(1.0, f"Listo: {len(pieces)} partes ({', '.join(f'{n}: {a}%' for (n, _), a in zip(keep, share))}){gone}")
+
+
+def separate_character(ctx, params: dict) -> None:
+    """Personaje por partes: cabeza, pelo, casco, gafas, torso, brazos, manos, piernas, pies, falda,
+    mochila y otros. remove: claves a quitar (ej. ["casco", "mochila"]). cap: tapar los cortes."""
+    from . import character_parts as CP
+
+    mesh_path = resolve_input(ctx, params)
+    mesh = load_mesh(mesh_path)
+    gpu = gpu_info().get("cuda", False)
+    parser = CP.Parser(use_gpu=gpu)
+    try:
+        pose = CP.Pose(use_gpu=gpu)
+    except FileNotFoundError:
+        pose = None  # sin esqueleto: brazos y manos salen de la ropa y la forma (menos fino)
+    names, info = CP.segment(mesh, parser, pose=pose, progress=ctx.progress)
+    ctx.progress(0.88, "Guardando las piezas")
+    remove = {str(x) for x in (params.get("remove") or [])}
+    pieces = [(k, n, p) for k, n, p in CP.split(mesh, names, cap=bool(params.get("cap", True))) if k not in remove]
+    if not pieces:
+        raise ValueError("No puedes quitar todas las partes.")
+    scene = trimesh.Scene()
+    for key, name, p in pieces:
+        scene.add_geometry(p, node_name=name, geom_name=key)
+        path = ctx.dir / f"{key}.glb"
+        p.export(str(path), file_type="glb")
+        ctx.add_output(f"part_{key}", path)
+    out = ctx.dir / "parts.glb"
+    scene.export(str(out), file_type="glb")
+    finish_mesh(ctx, out)
+    prev = ctx.dir / "parts_preview.glb"
+    CP.preview(pieces).export(str(prev), file_type="glb")
+    ctx.add_output("preview", prev)
+    total = mesh.area
+    area = {k: mesh.area_faces[names == k].sum() for k, _, _ in pieces}
+    ctx.job.params["_parts"] = [{"key": k, "name": n, "faces": int((names == k).sum()),
+                                 "area_pct": round(100 * area[k] / total, 1)} for k, n, _ in pieces]
+    gone = f" · quitadas: {', '.join(sorted(remove))}" if remove else ""
+    hint = "" if info.get("skeleton") else (" · sin esqueleto: descarga «Partes de personaje — esqueleto» "
+                                             "en Requisitos para cortar mejor brazos y manos")
+    ctx.progress(1.0, f"Listo ({info['device']}): {len(pieces)} piezas — "
+                      + ", ".join(n for _, n, _ in pieces) + gone + hint)
 
 
 # -------------------------------------------------------------------- rig

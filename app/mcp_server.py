@@ -367,15 +367,22 @@ async def bake_low_poly(model: str, target_faces: int = 10000, quads: bool = Fal
 
 
 @tool()
-async def separate_parts(model: str, parts: int = 0, remove: list[int] | None = None, wait_seconds: float = 120,
-                         ctx: Context | None = None) -> dict:
-    """Separa el modelo en piezas cortando por sus pliegues (tapa, cuerpo, asas, ruedas…), sin IA.
+async def separate_parts(model: str, mode: str = "shape", parts: int = 0, remove: list[str] | None = None,
+                         cap: bool = True, wait_seconds: float = 120, ctx: Context | None = None) -> dict:
+    """Separa el modelo en piezas.
 
-    parts: 0 = automático, o el número de piezas. remove: números de pieza a quitar (1 = la más grande),
-    p. ej. la tapa que la IA pegó a un bote. Devuelve parts.glb (una pieza por nodo, con textura),
-    parte_N.glb sueltas y parts_preview.glb (cada pieza de un color). """
+    mode "shape": corta por los pliegues (tapa, cuerpo, asas, ruedas…), sin IA. parts: 0 = automático
+    o el número de piezas; remove: números de pieza a quitar (1 = la más grande).
+    mode "character": personaje por partes con nombre: cabeza, pelo, casco, gafas, torso, brazo_izq/der,
+    mano_izq/der, pierna_izq/der, pie_izq/der, falda, mochila, otros (armas, capa). remove: esas claves
+    (ej. ["casco", "mochila"]); cap: tapar el borde de cada corte. Necesita los modelos «Partes de
+    personaje» de Requisitos; corre en CPU o GPU.
+    Devuelve parts.glb (una pieza por nodo, con textura), cada pieza suelta y parts_preview.glb (colores)."""
     params, files = _model_source(model)
-    params.update(parts=int(parts), remove=[int(x) for x in (remove or [])])
+    if mode == "character":
+        params.update(mode="character", remove=[str(x) for x in (remove or [])], cap=bool(cap))
+    else:
+        params.update(mode="shape", parts=int(parts), remove=[int(x) for x in (remove or []) if str(x).isdigit()])
     return await _submit("parts", params, files, _clamp_wait(wait_seconds), ctx)
 
 
