@@ -1,26 +1,59 @@
 """Pantalla de requisitos: chequeo del PC y descarga de componentes."""
 from __future__ import annotations
 
+import os
 import threading
+from pathlib import Path
 
 import httpx
 from PySide6.QtCore import QSettings, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
-    QLineEdit, QPushButton, QScrollArea, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView,
+    QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QWidget,
 )
 
 from . import components as comps
+from . import paths
 from .downloads import DownloadManager, human
 from .theme import palette
 
+ROW_H = 86
 ICON = {"ok": "✔", "warn": "!", "fail": "✖"}
+
+PROFILE_CHOICES = [
+    ("Automático (según la VRAM de tu tarjeta)", "auto"),
+    ("8 GB", "8"),
+    ("12 GB (RTX 3060)", "12"),
+    ("16 GB", "16"),
+    ("24 GB o más (RTX 3090/4090/5090)", "24"),
+]
+PROFILE_INFO = {
+    "cpu": "Sin GPU NVIDIA: la IA corre en la CPU (TripoSR, SD-Turbo).",
+    "8": "Un modelo a la vez, textura con descarga a RAM, forma hasta 256.",
+    "12": "Un modelo a la vez, textura con descarga a RAM, forma hasta 384, texturas hasta 8K por bloques.",
+    "16": "Textura sin descarga a RAM (más rápida), forma 384 por defecto, horneado hasta 8K.",
+    "24": "Modelos cargados juntos (sin esperas entre pasos), sin descarga a RAM, forma hasta 512, "
+          "horneado 8K y escalado de texturas en bloques grandes.",
+}
+
+
+def open_folder(path: Path) -> None:
+    """Abre la carpeta en el Explorador (la primera que exista hacia arriba)."""
+    p = Path(path)
+    if p.is_file():
+        p = p.parent
+    while not p.exists() and p.parent != p:
+        p = p.parent
+    QDesktopServices.openUrl(QUrl.fromLocalFile(str(p)))
 
 
 class RequirementsPage(QWidget):
     continue_clicked = Signal()
     open_downloads = Signal()
+    profile_changed = Signal()  # reiniciar el servidor
+    relocate_models = Signal(str, bool)  # (carpeta nueva, mover los modelos que ya hay)
 
     def __init__(self, mgr: DownloadManager, settings: QSettings, theme_getter):
         super().__init__()
@@ -70,12 +103,59 @@ class RequirementsPage(QWidget):
         row.addWidget(recheck)
         lay.addLayout(row)
 
+        # ---- Carpeta de modelos y GPU
+        sec3 = QLabel("Carpeta de modelos y GPU")
+        sec3.setObjectName("section")
+        lay.addWidget(sec3)
+        card = QFrame()
+        card.setObjectName("card")
+        g = QGridLayout(card)
+        g.setContentsMargins(16, 12, 16, 12)
+        g.setHorizontalSpacing(10)
+        lbl = QLabel("Carpeta de modelos")
+        lbl.setStyleSheet("font-weight:600;")
+        g.addWidget(lbl, 0, 0)
+        self.models_path = QLabel()
+        self.models_path.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.models_path.setWordWrap(True)
+        g.addWidget(self.models_path, 0, 1)
+        b_open = QPushButton("Abrir")
+        b_open.clicked.connect(lambda: open_folder(paths.MODELS_DIR))
+        self.btn_change_dir = QPushButton("Cambiar…")
+        self.btn_change_dir.clicked.connect(self.change_models_dir)
+        self.btn_reset_dir = QPushButton("Por defecto")
+        self.btn_reset_dir.clicked.connect(lambda: self.change_models_dir(str(paths.DEFAULT_MODELS_DIR)))
+        for col, b in enumerate((b_open, self.btn_change_dir, self.btn_reset_dir), start=2):
+            g.addWidget(b, 0, col)
+        self.models_hint = QLabel()
+        self.models_hint.setObjectName("muted")
+        self.models_hint.setWordWrap(True)
+        g.addWidget(self.models_hint, 1, 1, 1, 4)
+
+        lbl2 = QLabel("Perfil de GPU")
+        lbl2.setStyleSheet("font-weight:600;")
+        g.addWidget(lbl2, 2, 0)
+        self.profile = QComboBox()
+        for label, value in PROFILE_CHOICES:
+            self.profile.addItem(label, value)
+        cur = (paths.load_settings().get("vram_profile") or "auto")
+        self.profile.setCurrentIndex(max(0, self.profile.findData(cur)))
+        self.profile.currentIndexChanged.connect(self._profile_selected)
+        g.addWidget(self.profile, 2, 1, 1, 4)
+        self.profile_info = QLabel("Se ajusta solo: si cambias a una tarjeta de 24 GB, la app usa más VRAM sin tocar nada.")
+        self.profile_info.setObjectName("muted")
+        self.profile_info.setWordWrap(True)
+        g.addWidget(self.profile_info, 3, 1, 1, 4)
+        g.setColumnStretch(1, 1)
+        lay.addWidget(card)
+        self._render_models_dir()
+
         # ---- Componentes
         sec2 = QLabel("Componentes para descargar")
         sec2.setObjectName("section")
         lay.addWidget(sec2)
-        self.table = QTableWidget(len(comps.CATALOG), 5)
-        self.table.setHorizontalHeaderLabels(["", "Componente", "Se usa para", "Tamaño", "Estado"])
+        self.table = QTableWidget(len(comps.CATALOG), 6)
+        self.table.setHorizontalHeaderLabels(["", "Componente y ubicación", "Se usa para", "Tamaño", "Estado", ""])
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionMode(QAbstractItemView.NoSelection)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -83,10 +163,10 @@ class RequirementsPage(QWidget):
         hh = self.table.horizontalHeader()
         hh.setSectionResizeMode(0, QHeaderView.ResizeToContents)
         hh.setSectionResizeMode(1, QHeaderView.Stretch)
-        for c, w in ((2, 170), (3, 100), (4, 170)):
+        for c, w in ((2, 160), (3, 90), (4, 150), (5, 90)):
             hh.setSectionResizeMode(c, QHeaderView.Fixed)
             self.table.setColumnWidth(c, w)
-        self.table.setMinimumHeight(56 * len(comps.CATALOG) + 40)
+        self.table.setMinimumHeight(ROW_H * len(comps.CATALOG) + 40)
         self.boxes: dict[str, QCheckBox] = {}
         saved = set((settings.value("selected_components", "") or "").split(","))
         for i, c in enumerate(comps.CATALOG):
@@ -99,13 +179,20 @@ class RequirementsPage(QWidget):
             hl.addWidget(cb)
             self.table.setCellWidget(i, 0, holder)
             self.boxes[c.id] = cb
-            name = QTableWidgetItem(f"{c.name}\n{c.description}")
-            name.setToolTip(c.description)
-            self.table.setItem(i, 1, name)
+            self.table.setItem(i, 1, QTableWidgetItem())
             self.table.setItem(i, 2, QTableWidgetItem(c.needed_for))
             self.table.setItem(i, 3, QTableWidgetItem("~" + human(c.size)))
             self.table.setItem(i, 4, QTableWidgetItem("…"))
-            self.table.setRowHeight(i, 56)
+            ob = QPushButton("📁 Abrir")
+            ob.setToolTip("Abrir la carpeta en el Explorador")
+            ob.clicked.connect(lambda _=False, comp=c: open_folder(comp.location()))
+            oh = QWidget()
+            ol = QHBoxLayout(oh)
+            ol.setContentsMargins(4, 8, 6, 8)
+            ol.addWidget(ob)
+            self.table.setCellWidget(i, 5, oh)
+            self.table.setRowHeight(i, ROW_H)
+        self._render_locations()
         lay.addWidget(self.table)
 
         tok_row = QHBoxLayout()
@@ -206,6 +293,105 @@ class RequirementsPage(QWidget):
                 self.checks_grid.addWidget(b, r, 3)
         self.checks_grid.setColumnStretch(2, 1)
 
+    def _render_locations(self):
+        self._loc_state = {}
+        for i, c in enumerate(comps.CATALOG):
+            self._set_location(i, c)
+
+    def _set_location(self, i: int, c: comps.Component) -> None:
+        done = c.installed()
+        if self._loc_state.get(c.id) == done:
+            return
+        self._loc_state[c.id] = done
+        loc = c.location()
+        where = ("Descargado en" if done else "Se descargará en") if c.in_models_dir else \
+            ("Instalado en" if done else "Se instalará en")
+        item = self.table.item(i, 1)
+        item.setText(f"{c.name}\n{c.description}\n📁 {where}: {loc}")
+        item.setToolTip(f"{c.description}\n\n{where}:\n{loc}")
+
+    def _render_models_dir(self):
+        self.models_path.setText(str(paths.MODELS_DIR))
+        fixed = paths.MODELS_FROM_ENV
+        self.btn_change_dir.setEnabled(not fixed)
+        self.btn_reset_dir.setEnabled(not fixed and paths.MODELS_DIR != paths.DEFAULT_MODELS_DIR)
+        free = comps.free_disk_bytes(paths.MODELS_DIR)
+        hint = (f"Aquí van los modelos de Hugging Face, U²-Net y Real-ESRGAN · {human(free)} libres en ese disco. "
+                "Los entornos de IA (.venv) y Blender se quedan junto a la app.")
+        if fixed:
+            hint = "Fijada con la variable de entorno CRONO3D_MODELS (quítala para cambiarla desde aquí). " + hint
+        self.models_hint.setText(hint)
+
+    def set_health(self, h: dict) -> None:
+        """Muestra el perfil de GPU que usa el servidor."""
+        prof = h.get("profile") or {}
+        if not prof:
+            return
+        how = "detectado" if prof.get("auto") else "elegido a mano"
+        vram = prof.get("detected_vram_gb") or 0
+        card = f" · tu tarjeta: {vram:g} GB" if vram else ""
+        self.profile_info.setText(f"En uso: perfil {prof.get('label')} ({how}{card}). "
+                                  + PROFILE_INFO.get(prof.get("id"), ""))
+
+    def _profile_selected(self):
+        value = self.profile.currentData()
+        paths.save_setting("vram_profile", None if value == "auto" else value)
+        self.profile_info.setText("Aplicando el perfil: reiniciando el servidor…")
+        self.profile_changed.emit()
+
+    def change_models_dir(self, new: str | None = None):
+        if any(t.active for t in self.mgr.tasks.values()):
+            QMessageBox.information(self, "Carpeta de modelos",
+                                    "Hay descargas en curso. Espera a que terminen o páusalas antes de cambiar la carpeta.")
+            return
+        old = paths.MODELS_DIR
+        if not new:
+            new = QFileDialog.getExistingDirectory(self, "Elige la carpeta para los modelos de IA", str(old))
+            if not new:
+                return
+        dest = Path(new).resolve()
+        if dest == old.resolve():
+            return
+        if old.resolve() in dest.parents or dest in old.resolve().parents:
+            QMessageBox.warning(self, "Carpeta de modelos",
+                                "La carpeta nueva no puede estar dentro de la actual (ni al revés). Elige otra.")
+            return
+        try:
+            dest.mkdir(parents=True, exist_ok=True)
+            probe = dest / ".crono3d_write_test"
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink()
+        except OSError as exc:
+            QMessageBox.warning(self, "Carpeta de modelos", f"No puedo escribir en {dest}:\n{exc}")
+            return
+        used = comps.folder_size(old) if old.exists() else 0
+        move = False
+        if used > 0:
+            box = QMessageBox(self)
+            box.setWindowTitle("Carpeta de modelos")
+            box.setIcon(QMessageBox.Question)
+            box.setText(f"En la carpeta actual hay {human(used)} de modelos.\n\n{old}\n\n¿Qué hago con ellos?")
+            same_drive = os.path.splitdrive(str(old.resolve()))[0].lower() == os.path.splitdrive(str(dest))[0].lower()
+            box.setInformativeText("Moverlos es instantáneo en el mismo disco." if same_drive else
+                                   "Están en otro disco: copiarlos puede tardar varios minutos.")
+            b_move = box.addButton(f"Moverlos a la carpeta nueva", QMessageBox.AcceptRole)
+            b_keep = box.addButton("Dejarlos donde están", QMessageBox.DestructiveRole)
+            box.addButton("Cancelar", QMessageBox.RejectRole)
+            box.exec()
+            if box.clickedButton() not in (b_move, b_keep):
+                return
+            move = box.clickedButton() is b_move
+            if move and not same_drive and comps.free_disk_bytes(dest) < used:
+                QMessageBox.warning(self, "Carpeta de modelos",
+                                    f"No caben: hacen falta {human(used)} y en {dest.drive} hay "
+                                    f"{human(comps.free_disk_bytes(dest))} libres.")
+                return
+        elif QMessageBox.question(self, "Carpeta de modelos",
+                                  f"Los modelos se descargarán en:\n{dest}\n\nLa app se reiniciará para aplicarlo.") \
+                != QMessageBox.Yes:
+            return
+        self.relocate_models.emit(str(dest), move)
+
     def _render_status(self):
         p = palette(self.theme())
         for i, c in enumerate(comps.CATALOG):
@@ -220,6 +406,7 @@ class RequirementsPage(QWidget):
                 text, col = f"⏸ Pausado {t.progress * 100:.0f}%", p["warn"]
             else:
                 text, col = "Pendiente", p["muted"]
+            self._set_location(i, c)
             item = self.table.item(i, 4)
             if item.text() != text:
                 item.setText(text)
@@ -229,7 +416,7 @@ class RequirementsPage(QWidget):
     def _update_totals(self):
         sel = [c for c in comps.CATALOG if self.boxes[c.id].isChecked() and not c.installed()]
         need = sum(c.size for c in sel)
-        free = comps.free_disk_bytes()
+        free = comps.free_disk_bytes(paths.MODELS_DIR)
         p = palette(self.theme())
         warn = f"  <span style='color:{p['err']}'>¡No alcanza el espacio!</span>" if need > free else ""
         self.totals.setText(f"Por descargar: <b>{human(need)}</b> ({len(sel)} componentes) · "

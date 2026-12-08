@@ -19,7 +19,7 @@ from PySide6.QtGui import QAction, QColor, QDesktopServices, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QGridLayout, QGroupBox, QHBoxLayout,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
-    QProgressBar, QPushButton, QSizePolicy, QSpinBox, QSplitter, QStackedWidget, QStatusBar,
+    QProgressBar, QProgressDialog, QPushButton, QSizePolicy, QSpinBox, QSplitter, QStackedWidget, QStatusBar,
     QScrollArea, QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -497,6 +497,8 @@ class MainWindow(QMainWindow):
         self.req_page = RequirementsPage(self.dl, self.settings, lambda: self.theme_name)
         self.req_page.continue_clicked.connect(lambda: self.show_page("studio"))
         self.req_page.open_downloads.connect(self.show_downloads)
+        self.req_page.profile_changed.connect(self.restart_server)
+        self.req_page.relocate_models.connect(self._relocate_models)
         split = QSplitter(Qt.Horizontal)
         self.studio = split
 
@@ -1355,12 +1357,106 @@ class MainWindow(QMainWindow):
             text = "● IA en CPU (lenta)"
         else:
             text = "● Modo simulado"
+        prof = h.get("profile") or {}
+        if h.get("effective") == "gpu" and prof.get("id"):
+            text += f" · perfil {prof['id']} GB"
         self.blender_path = h.get("blender")
         text += " · Blender ✓" if h.get("blender") else " · sin Blender"
         self.backend_label.setText(text)
+        self.req_page.set_health(h)
+        self._apply_profile(prof if h.get("effective") == "gpu" else {})
         if not self.viewer_ready:
             self.viewer_ready = True
             self.view.setUrl(QUrl(f"{self.server_url}/viewer/"))
+
+    # ------------------------------------------------------- perfil de GPU
+    def _apply_profile(self, prof: dict) -> None:
+        """Ofrece las opciones pesadas (forma 512, horneado 8K) sólo si la tarjeta da para ello."""
+        key = (prof.get("octree_max", 384), prof.get("octree_default", 256), prof.get("bake_max", 4096))
+        if getattr(self, "_profile_key", None) == key:
+            return
+        self._profile_key = key
+        omax, odef, bmax = key
+        octree = [("192 (rápido)", "192"), ("256", "256"), ("384 (más detalle)", "384")]
+        if omax >= 512:
+            octree.append(("512 (máximo, 24 GB)", "512"))
+        rec = {256: "256 (recomendado 12 GB)", 384: "384 (recomendado 16-24 GB)"}
+        octree = [(rec.get(int(v), lbl) if int(v) == odef else lbl, v) for lbl, v in octree]
+        bake = [("1K (1024)", "1024"), ("2K (2048)", "2048"), ("4K (4096)", "4096")]
+        if bmax >= 8192:
+            bake.append(("8K (8192)", "8192"))
+        # Si el usuario no tocó la resolución (sigue en la recomendada), pasa a la nueva recomendada.
+        prev = getattr(self, "_octree_default", None)
+        untouched = prev is None or self.img_octree.currentData() == prev
+        self._refill_combo(self.img_octree, octree, str(odef) if untouched else None)
+        self._refill_combo(self.bk_res, bake, None if prev else "2048")
+        self._octree_default = str(odef)
+
+    @staticmethod
+    def _refill_combo(cb: QComboBox, options: list[tuple[str, str]], select: str | None) -> None:
+        keep = select or cb.currentData()
+        cb.blockSignals(True)
+        cb.clear()
+        for label, value in options:
+            cb.addItem(label, value)
+        idx = cb.findData(keep)
+        if idx < 0:  # ya no se ofrece: la mayor que quede
+            idx = cb.count() - 1
+        cb.setCurrentIndex(idx)
+        cb.blockSignals(False)
+        cb.view().setMinimumWidth(cb.view().sizeHintForColumn(0) + 30)
+
+    # ------------------------------------------------- carpeta de modelos
+    def _relocate_models(self, new: str, move: bool) -> None:
+        from app import paths, relocate
+
+        old = paths.MODELS_DIR
+        if move:
+            # El servidor tiene los modelos abiertos: se apaga antes de moverlos.
+            self.poller.stop()
+            self.poller.wait(2000)
+            self._stop_local_server()
+            dlg = QProgressDialog("Moviendo los modelos…", None, 0, 1000, self)
+            dlg.setWindowTitle("Carpeta de modelos")
+            dlg.setWindowModality(Qt.WindowModal)
+            dlg.setMinimumDuration(0)
+            dlg.setMinimumWidth(520)
+            state = {"done": 0, "total": 1, "name": "", "result": None}
+
+            def work():
+                def prog(done, total, name):
+                    state.update(done=done, total=total, name=name)
+                state["result"] = relocate.move_tree(old, Path(new), prog)
+
+            import threading
+
+            th = threading.Thread(target=work, daemon=True)
+            th.start()
+            while th.is_alive():
+                dlg.setValue(int(1000 * state["done"] / max(1, state["total"])))
+                dlg.setLabelText(f"Moviendo a {new}\n{state['name'][-80:]}")
+                QApplication.processEvents()
+                th.join(0.1)
+            dlg.close()
+            res = state["result"] or {}
+            if res.get("errors"):
+                QMessageBox.warning(self, "Carpeta de modelos",
+                                    f"Se movieron {res.get('moved', 0)} archivos; {len(res['errors'])} no se pudieron mover "
+                                    f"y siguen en {old}:\n\n" + "\n".join(res["errors"][:8]))
+        paths.save_setting("models_dir", None if Path(new) == paths.DEFAULT_MODELS_DIR else new)
+        self._restart_app()
+
+    def _restart_app(self) -> None:
+        """Cierra y vuelve a abrir la app (la carpeta de modelos se lee al arrancar)."""
+        env = dict(os.environ)
+        if env.pop("CRONO3D_MODELS_AUTO", None):
+            env.pop("CRONO3D_MODELS", None)
+        cmd = [sys.executable, *sys.argv[1:]] if FROZEN else [sys.executable, str(ROOT / "run_app.py")]
+        if not self.close():
+            return
+        flags = (subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == "nt" else 0
+        subprocess.Popen(cmd, cwd=str(ROOT), env=env, creationflags=flags, close_fds=True)
+        QApplication.quit()
 
     def _on_jobs(self, jobs: list):
         selected = self.job_list.currentItem().data(Qt.UserRole) if self.job_list.currentItem() else None

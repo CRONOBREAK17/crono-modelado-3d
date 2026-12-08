@@ -119,7 +119,9 @@ def upscale(img: Image.Image, target: int, use_gpu: bool) -> tuple[Image.Image, 
         # x4 por pasada; si hace falta más (1K→8K), una segunda pasada.
         cur = img
         while max(cur.size) < target:
-            cur = upscale_esrgan(cur, min(target, max(cur.size) * 4))
+            from .. import profiles
+
+            cur = upscale_esrgan(cur, min(target, max(cur.size) * 4), tile=profiles.get("esrgan_tile"))
         return cur, "Real-ESRGAN"
     return upscale_cpu(img, target), "Lanczos (sin GPU)"
 

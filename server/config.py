@@ -5,6 +5,7 @@ al mover la app entre la laptop (sin GPU) y la PC con la RTX 3060.
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
 from pathlib import Path
@@ -12,7 +13,20 @@ from pathlib import Path
 ROOT = Path(os.environ.get("CRONO3D_ROOT") or Path(__file__).resolve().parent.parent)
 DATA_DIR = Path(os.environ.get("CRONO3D_DATA", ROOT / "data"))
 JOBS_DIR = DATA_DIR / "jobs"
-MODELS_DIR = Path(os.environ.get("CRONO3D_MODELS", ROOT / "models"))
+SETTINGS_FILE = DATA_DIR / "settings.json"
+
+
+def _load_settings() -> dict:
+    """Ajustes que elige el usuario en la app (carpeta de modelos, perfil de GPU)."""
+    try:
+        return json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+SETTINGS = _load_settings()
+# Orden: variable de entorno > carpeta elegida en Requisitos > <app>/models
+MODELS_DIR = Path(os.environ.get("CRONO3D_MODELS") or SETTINGS.get("models_dir") or ROOT / "models")
 
 # "auto" = usa GPU si hay CUDA, si no cae a modo simulado.
 # "mock" = fuerza modo simulado (sirve para probar UI sin GPU).
@@ -22,8 +36,10 @@ BACKEND_MODE = os.environ.get("CRONO3D_BACKEND", "auto").lower()
 HOST = os.environ.get("CRONO3D_HOST", "127.0.0.1")
 PORT = int(os.environ.get("CRONO3D_PORT", "8765"))
 
-# Hunyuan3D-2.1 forma usa ~10 GB; con 12 GB conviene liberar VRAM entre pasos.
-LOW_VRAM = os.environ.get("CRONO3D_LOW_VRAM", "1") == "1"
+# Descarga a RAM del modelo de textura. Por defecto lo decide el perfil de VRAM
+# (server/profiles.py); CRONO3D_LOW_VRAM=0/1 lo fuerza.
+_lv = os.environ.get("CRONO3D_LOW_VRAM")
+LOW_VRAM_ENV: bool | None = None if _lv is None else _lv == "1"
 
 
 def find_blender() -> str | None:

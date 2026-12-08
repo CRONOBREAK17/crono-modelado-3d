@@ -110,7 +110,9 @@ if (-not $SkipSF3D) {
 }
 
 # ---------------------------------------------------------------- pesos
-$env:HF_HOME = Join-Path $Root "models\hf"
+# Carpeta de modelos elegida en la app (Requisitos) o <app>\models
+$Models = if ($env:CRONO3D_MODELS) { $env:CRONO3D_MODELS } else { Join-Path $Root "models" }
+$env:HF_HOME = Join-Path $Models "hf"
 if ($DownloadWeights) {
     Step "Descargando pesos (decenas de GB)"
     & $Py -c "from huggingface_hub import snapshot_download as d; d('tencent/Hunyuan3D-2.1', allow_patterns=['hunyuan3d-dit-v2-1/*']); d('tencent/Hunyuan3D-2', allow_patterns=['hunyuan3d-paint-v2-0-turbo/*','hunyuan3d-delight-v2-0/*','hunyuan3d-paint-v2-0/*']); d('tencent/Hunyuan3D-2mini', allow_patterns=['hunyuan3d-dit-v2-mini/*']); d('stabilityai/sdxl-turbo', allow_patterns=['*.json','*.txt','*fp16.safetensors'])"

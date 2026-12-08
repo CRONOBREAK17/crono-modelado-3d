@@ -13,7 +13,7 @@ from pathlib import Path
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 
-from . import blender_ops, config
+from . import blender_ops, config, profiles
 from .gpu import gpu_info
 from .jobs import JobManager
 from .pipelines import RUNNERS
@@ -42,6 +42,8 @@ def health():
         "backend_mode": mode,
         "effective": effective,
         "gpu": info,
+        "profile": profiles.active(),
+        "models_dir": str(config.MODELS_DIR),
         "blender": config.find_blender(),
         "kinds": list(RUNNERS),
     }

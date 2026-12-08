@@ -52,6 +52,24 @@ class Component:
     def hf_dir(self) -> Path:
         return MODELS_DIR / self.repo
 
+    def location(self) -> Path:
+        """Dónde está (o dónde se va a descargar) el componente."""
+        if self.kind == "hf":
+            return self.hf_dir()
+        if self.kind == "url":
+            return MODELS_DIR / self.dest
+        if self.kind == "blender":
+            found = find_portable_blender() or system_blender()
+            return Path(found).parent if found else TOOLS_DIR
+        if self.marker:  # entornos de IA: carpeta .venv_* dentro de la app
+            return ROOT / Path(self.marker).parent
+        return ROOT / ".venv"
+
+    @property
+    def in_models_dir(self) -> bool:
+        """¿Se guarda en la carpeta de modelos (la que se puede cambiar)?"""
+        return self.kind in ("hf", "url")
+
     def installed(self) -> bool:
         if self.kind == "hf":
             marker = self.hf_dir() / f".crono3d_{self.id}.json"
@@ -279,8 +297,22 @@ def _ram_gb() -> float:
     return st.ullTotalPhys / GB
 
 
-def free_disk_bytes() -> int:
-    return shutil.disk_usage(ROOT).free
+def free_disk_bytes(path: Path | None = None) -> int:
+    p = Path(path or MODELS_DIR)
+    while not p.exists() and p.parent != p:
+        p = p.parent
+    return shutil.disk_usage(p).free
+
+
+def folder_size(path: Path) -> int:
+    total = 0
+    for f in Path(path).rglob("*"):
+        try:
+            if f.is_file() and not f.is_symlink():
+                total += f.stat().st_size
+        except OSError:
+            pass
+    return total
 
 
 def find_nvcc() -> str | None:
@@ -304,7 +336,8 @@ def system_checks() -> list[Check]:
         name, mem, drv = [x.strip() for x in gpu.splitlines()[0].split(",")]
         vram = float(mem) / 1024
         st = "ok" if vram >= 11.5 else ("warn" if vram >= 7.5 else "fail")
-        checks.append(Check("GPU NVIDIA", st, f"{name} · {vram:.0f} GB VRAM · driver {drv}"
+        tier = "24 GB: modelos cargados juntos, octree 512, texturas 8K" if vram >= 20 else             "16 GB: sin descarga a RAM, octree 384" if vram >= 14 else "12 GB" if vram >= 10 else "8 GB"
+        checks.append(Check("GPU NVIDIA", st, f"{name} · {vram:.0f} GB VRAM · driver {drv} · perfil {tier}"
                             + ("" if st == "ok" else " (se recomiendan 12 GB)"),
                             "https://www.nvidia.com/es-la/drivers/", "Drivers"))
     else:
@@ -342,7 +375,8 @@ def system_checks() -> list[Check]:
 
     free = free_disk_bytes() / GB
     checks.append(Check("Espacio en disco", "ok" if free >= 60 else ("warn" if free >= 30 else "fail"),
-                        f"{free:.0f} GB libres en {ROOT.drive or ROOT} (todo instalado ocupa ~45 GB)"))
+                        f"{free:.0f} GB libres en {MODELS_DIR.drive or MODELS_DIR} (disco de la carpeta de modelos; "
+                        "todo instalado ocupa ~45 GB)"))
 
     bl = find_portable_blender() or system_blender()
     checks.append(Check("Blender", "ok" if bl else "warn",

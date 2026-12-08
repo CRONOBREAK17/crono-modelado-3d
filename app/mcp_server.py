@@ -236,7 +236,7 @@ async def crono3d_status() -> dict:
 
 @tool()
 async def generate_from_image(image_path: str, engine: str = "auto", texture: bool = True,
-                              seed: int = 1234, steps: int = 30, octree_resolution: int = 256,
+                              seed: int = 1234, steps: int = 30, octree_resolution: int = 0,
                               left_image: str = "", back_image: str = "", right_image: str = "",
                               variation: int = 0, wait_seconds: float = 120, ctx: Context | None = None) -> dict:
     """Imagen a 3D: crea un modelo con textura desde una foto o dibujo del disco (png/jpg/webp).
@@ -244,6 +244,8 @@ async def generate_from_image(image_path: str, engine: str = "auto", texture: bo
     engine: "auto" (GPU si hay; si no, CPU), "hunyuan21" (GPU, más calidad), "hunyuan2mini" (GPU,
     más ligero), "hunyuan2mv" (GPU, varias vistas), "sf3d" (GPU, rápido), "triposr" (CPU, sin GPU).
     texture: pintar textura.
+    octree_resolution: densidad de la malla (192/256/384, y 512 con 24 GB de VRAM); 0 = la que
+    recomienda el perfil de la tarjeta (ver estado del servidor, campo "profile").
     left_image / back_image / right_image (opcionales): fotos del mismo objeto desde su lado izquierdo
     (su izquierda), su espalda y su lado derecho, misma pose y distancia. Mejoran mucho la forma por
     detrás y los lados: en GPU con Hunyuan3D 2mv (si está descargado), en CPU recortando TripoSR
@@ -356,7 +358,7 @@ async def bake_low_poly(model: str, target_faces: int = 10000, quads: bool = Fal
                         ctx: Context | None = None) -> dict:
     """Crea un low poly para el juego y le hornea texturas PBR desde el modelo actual (Cycles: GPU si
     hay, si no CPU). maps: cualquiera de "basecolor", "normal", "ao", "roughness", "metallic" (todas
-    por defecto). quads: rehacer en quads con QuadriFlow en vez de reducir. resolution: 1024/2048/4096.
+    por defecto). quads: rehacer en quads con QuadriFlow en vez de reducir. resolution: 1024/2048/4096 (8192 con 16 GB de VRAM o más).
     Devuelve el GLB, un FBX y los PNG (T_BaseColor_2k.png…; export_model les antepone el nombre)."""
     params, files = _model_source(model)
     params.update(target_faces=int(target_faces), quads=bool(quads), resolution=int(resolution),

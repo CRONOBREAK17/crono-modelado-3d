@@ -65,7 +65,9 @@ Get-ChildItem $Repo -Recurse -Include *.py, *.yaml |
     }
 
 Step "Prueba rápida"
-$env:HF_HOME = Join-Path $Root "models\hf"
+# Carpeta de modelos elegida en la app (Requisitos) o <app>\models
+$Models = if ($env:CRONO3D_MODELS) { $env:CRONO3D_MODELS } else { Join-Path $Root "models" }
+$env:HF_HOME = Join-Path $Models "hf"
 Push-Location $Repo
 & $Py -c "import torch, spconv, torch_scatter, torch_cluster, bpy; print('ok', bpy.app.version_string)"
 $code = $LASTEXITCODE

@@ -12,7 +12,7 @@ from pathlib import Path
 
 import trimesh
 
-from .. import blender_ops, config
+from .. import blender_ops, config, profiles
 from ..gpu import gpu_info
 from ..meshio_utils import load_mesh, save_glb, stats
 from . import mock
@@ -156,7 +156,7 @@ def image_to_3d(ctx, params: dict) -> None:
             ctx.progress(0.15, f"Generando forma con Hunyuan3D 2mv ({len(clean_views)} vistas)")
             shape = gm.hunyuan_shape_mv(
                 clean_views, ctx.dir / "shape.glb", steps=int(params.get("steps", 30)),
-                octree_resolution=int(params.get("octree_resolution", 256)), seed=int(params.get("seed", 1234)),
+                octree_resolution=int(params.get("octree_resolution") or profiles.get("octree_default")), seed=int(params.get("seed", 1234)),
             )
             finish_mesh(ctx, shape, "shape")
             if params.get("texture", True):
@@ -183,7 +183,7 @@ def image_to_3d(ctx, params: dict) -> None:
         shape = gm.hunyuan_shape(
             clean, ctx.dir / "shape.glb", variant=variant,
             steps=int(params.get("steps", 30)),
-            octree_resolution=int(params.get("octree_resolution", 256)),
+            octree_resolution=int(params.get("octree_resolution") or profiles.get("octree_default")),
             seed=int(params.get("seed", 1234)),
         )
         finish_mesh(ctx, shape, "shape")
@@ -426,7 +426,7 @@ def rig(ctx, params: dict) -> None:
         from . import gpu_models as gm
         from . import unirig
 
-        gm.unload_all()  # UniRig corre en otro proceso y necesita la VRAM libre
+        gm.unload_all(force=True)  # UniRig corre en otro proceso y necesita la VRAM libre
         raw = ctx.dir / "unirig_raw.glb"
         unirig.rig(ctx, mesh_path, raw, seed=int(params.get("seed", 12345)))
         if blender_ops.available():
@@ -582,7 +582,7 @@ def upres(ctx, params: dict) -> None:
 
         ctx.progress(0.05, "Preparando la imagen de referencia")
         clean = gm.remove_background(image, ctx.dir / "ref_rgba.png")
-        octree = int(params.get("octree_resolution", 384))
+        octree = int(params.get("octree_resolution") or profiles.get("octree_max"))
         ctx.progress(0.12, f"Regenerando la forma a resolución {octree} (Hunyuan3D 2.1)")
         shape = gm.hunyuan_shape(clean, ctx.dir / "high_shape.glb", variant="2.1",
                                  steps=int(params.get("steps", 50)), octree_resolution=octree,

@@ -12,12 +12,13 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from .. import config
+from .. import config, profiles
 from ..gpu import free_vram
 
 VENDOR = config.ROOT / "vendor"
 
-# Modelo cargado actualmente (sólo uno a la vez para caber en 12 GB).
+# Modelos cargados. Con 12 GB sólo uno a la vez; con el perfil de 24 GB se quedan
+# en VRAM mientras quepan (ver server/profiles.py).
 _CACHE: dict[str, object] = {}
 
 
@@ -31,17 +32,31 @@ def _use_vendor(name: str) -> None:
         sys.path.insert(0, str(path))
 
 
+def _free_gb() -> float:
+    try:
+        import torch  # type: ignore
+
+        return torch.cuda.mem_get_info()[0] / 1024**3
+    except Exception:  # noqa: BLE001
+        return 0.0
+
+
 def _get(key: str, loader):
     if key not in _CACHE:
-        # Descarga cualquier otro modelo antes de cargar uno nuevo.
-        _CACHE.clear()
-        free_vram()
+        need = profiles.MODEL_GB.get(key, 8) + 1.5  # margen para la inferencia
+        if not (profiles.get("keep_models") and _CACHE and _free_gb() >= need):
+            # Descarga los demás modelos antes de cargar uno nuevo.
+            _CACHE.clear()
+            free_vram()
         _CACHE[key] = loader()
     return _CACHE[key]
 
 
-def unload_all() -> None:
-    _CACHE.clear()
+def unload_all(force: bool = False) -> None:
+    """Libera la VRAM entre pasos. Con el perfil de 24 GB los modelos se quedan
+    cargados (sólo se vacía la caché de CUDA), salvo con force=True."""
+    if force or not profiles.get("keep_models"):
+        _CACHE.clear()
     free_vram()
 
 
@@ -93,6 +108,7 @@ def hunyuan_shape(image_path: Path, out_path: Path, variant: str = "2.1",
         image=image,
         num_inference_steps=steps,
         octree_resolution=octree_resolution,
+        num_chunks=profiles.get("num_chunks"),
         generator=generator,
     )[0]
     mesh.export(str(out_path))
@@ -126,7 +142,7 @@ def hunyuan_shape_mv(views: dict, out_path: Path, steps: int = 30, octree_resolu
     images = {k: Image.open(views[k]).convert("RGBA") for k in ("front", "left", "back", "right") if k in views}
     generator = torch.Generator(device="cuda").manual_seed(seed)
     mesh = pipe(image=images, num_inference_steps=steps, octree_resolution=octree_resolution,
-                num_chunks=20000, generator=generator, output_type="trimesh")[0]
+                num_chunks=profiles.get("num_chunks"), generator=generator, output_type="trimesh")[0]
     mesh.export(str(out_path))
     return out_path
 
@@ -142,7 +158,7 @@ def hunyuan_paint(mesh_path: Path, image_path: Path, out_path: Path) -> Path:
         from hy3dgen.texgen import Hunyuan3DPaintPipeline  # type: ignore
 
         pipe = Hunyuan3DPaintPipeline.from_pretrained("tencent/Hunyuan3D-2")
-        if config.LOW_VRAM and hasattr(pipe, "enable_model_cpu_offload"):
+        if profiles.get("low_vram") and hasattr(pipe, "enable_model_cpu_offload"):
             pipe.enable_model_cpu_offload()  # VALIDAR: nombre en la versión clonada
         return pipe
 

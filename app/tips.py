@@ -71,7 +71,8 @@ TIPS: dict[str, tuple[str, str, str, str]] = {
                  "Si vas a animar o editar a mano el modelo. Para props fijos basta con reducir.",
                  "Tarda más y las UV salen menos aprovechadas."),
     "bk_res": ("Tamaño de las texturas", "Resolución de los mapas horneados.",
-               "2K para la mayoría; 4K para personajes principales; 1K para props pequeños o móvil.",
+               "2K para la mayoría; 4K para personajes principales; 1K para props pequeños o móvil. "
+               "8K aparece con tarjetas de 16 GB o más.",
                "En CPU 4K tarda bastante más."),
     "img_variants": ("Variaciones", "Genera varios resultados de la misma imagen para quedarte con el mejor.",
                      "Cuando el primer resultado no convence. Luego selecciónalos en el historial (Ctrl + clic) y pulsa Comparar.",
@@ -100,7 +101,8 @@ TIPS: dict[str, tuple[str, str, str, str]] = {
                   "30 es buen equilibrio. Sube a 40–50 para piezas con mucho detalle; baja a 15–20 para pruebas rápidas.",
                   "Más pasos = más tiempo, con mejoras cada vez menores."),
     "img_octree": ("Resolución de la malla", "Densidad de la malla que se extrae (octree).",
-                   "256 para uso general. 384 para personajes o piezas con detalle fino. 192 para iterar rápido.",
+                   "256 para uso general. 384 para personajes o piezas con detalle fino. 192 para iterar rápido. "
+                   "512 aparece con tarjetas de 24 GB.",
                    "384 usa bastante más VRAM y tiempo."),
     "img_seed": ("Semilla", "Número que fija la aleatoriedad de la IA.",
                  "Repite la semilla para reproducir un resultado; cámbiala para obtener variaciones de la misma imagen.", ""),
