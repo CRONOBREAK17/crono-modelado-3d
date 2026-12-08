@@ -17,7 +17,7 @@ import httpx
 from PySide6.QtCore import QSettings, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QIcon, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout,
+    QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QGridLayout, QGroupBox, QHBoxLayout,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
     QProgressBar, QPushButton, QSizePolicy, QSpinBox, QSplitter, QStackedWidget, QStatusBar,
     QScrollArea, QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget,
@@ -135,6 +135,34 @@ class Poller(QThread):
         self._stop = True
 
 
+class ResponsiveRow(QWidget):
+    """Pone los widgets en columnas según el ancho disponible: 3 lado a lado, o uno bajo otro."""
+
+    def __init__(self, widgets: list[QWidget], min_width: int = 140):
+        super().__init__()
+        self._items, self._min_w, self._cols = widgets, min_width, 0
+        self._grid = QGridLayout(self)
+        self._grid.setContentsMargins(0, 0, 0, 0)
+        self._grid.setHorizontalSpacing(8)
+        self._grid.setVerticalSpacing(8)
+        self._relayout(len(widgets))
+
+    def _relayout(self, cols: int) -> None:
+        if cols == self._cols:
+            return
+        self._cols = cols
+        for w in self._items:
+            self._grid.removeWidget(w)
+        for i, w in enumerate(self._items):
+            self._grid.addWidget(w, i // cols, i % cols)
+        for c in range(len(self._items)):
+            self._grid.setColumnStretch(c, 1 if c < cols else 0)
+
+    def resizeEvent(self, e):  # noqa: N802
+        super().resizeEvent(e)
+        self._relayout(max(1, min(len(self._items), e.size().width() // self._min_w)))
+
+
 class FilePicker(QWidget):
     def __init__(self, caption: str, flt: str, preview: bool = False, preview_h: int = 180,
                  compact: bool = False):
@@ -148,9 +176,10 @@ class FilePicker(QWidget):
         self.edit.setPlaceholderText(caption)
         if compact:  # sólo un botón con el nombre y otro para quitar; la ruta va en el tooltip
             self.edit.hide()
-            btn = QPushButton(caption + "…")
+            btn = QPushButton(caption)
+            btn.setMinimumWidth(40)  # que el texto se recorte antes que ensanchar el panel
             clear = QPushButton("x")
-            clear.setFixedWidth(34)
+            clear.setFixedWidth(28)
             clear.setStyleSheet("padding:0px;")
             clear.setToolTip("Quitar esta vista")
             clear.clicked.connect(self.edit.clear)
@@ -169,10 +198,14 @@ class FilePicker(QWidget):
             self.preview = QLabel("Sin imagen")
             self.preview.setAlignment(Qt.AlignCenter)
             self.preview.setFixedHeight(preview_h)
+            # La imagen no debe imponer su ancho: si no, el panel no puede encogerse.
+            self.preview.setMinimumWidth(1)
+            self.preview.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
             self.preview.setStyleSheet("border:1px dashed rgba(140,120,255,0.35); border-radius:12px;"
                                        " color:#8b84bd; background:rgba(255,255,255,0.02);")
             lay.addWidget(self.preview)
         self.edit.textChanged.connect(self._update_preview)
+        self.setMinimumWidth(0)
 
     def pick(self):
         path, _ = QFileDialog.getOpenFileName(self, self.caption, "", self.flt)
@@ -189,6 +222,11 @@ class FilePicker(QWidget):
         else:
             self.preview.setPixmap(pm.scaled(self.preview.width() - 4, self.preview_h - 4, Qt.KeepAspectRatio,
                                              Qt.SmoothTransformation))
+
+    def resizeEvent(self, e):  # noqa: N802
+        super().resizeEvent(e)
+        if self.preview is not None and self.edit.text():
+            self._update_preview(self.edit.text())
 
     def path(self) -> Path | None:
         t = self.edit.text().strip().strip('"')
@@ -622,21 +660,24 @@ class MainWindow(QMainWindow):
         self.img_pick = FilePicker("Imagen de referencia", IMAGE_FILTER, preview=True)
         f.addRow(self.img_pick)
         # Vistas extra opcionales: con ellas la forma (y la textura en CPU) sale mucho más fiel.
-        self.img_views = QGroupBox("Más vistas del mismo objeto (opcional)")
-        self.img_views.setCheckable(True)
-        self.img_views.setChecked(False)
-        vl = QHBoxLayout(self.img_views)
-        vl.setContentsMargins(6, 6, 6, 6)
+        self.img_views = QCheckBox("Más vistas del mismo objeto (opcional)")
+        f.addRow(self.img_views)
+        self.img_views_panel = QFrame()
+        self.img_views_panel.setObjectName("subPanel")
+        vl = QVBoxLayout(self.img_views_panel)
+        vl.setContentsMargins(10, 10, 10, 10)
         self.img_left = FilePicker("Izquierda", IMAGE_FILTER, preview=True, preview_h=90, compact=True)
         self.img_back = FilePicker("Atrás", IMAGE_FILTER, preview=True, preview_h=90, compact=True)
         self.img_right = FilePicker("Derecha", IMAGE_FILTER, preview=True, preview_h=90, compact=True)
-        for fp in (self.img_left, self.img_back, self.img_right):
-            vl.addWidget(fp)
         self._views_body = [self.img_left, self.img_back, self.img_right]
-        self.img_views.toggled.connect(lambda on: [x.setVisible(on) for x in self._views_body])
-        for x in self._views_body:
-            x.setVisible(False)
-        f.addRow(self.img_views)
+        vl.addWidget(ResponsiveRow(self._views_body, min_width=135))
+        hint = QLabel("Misma pose y distancia. «Izquierda» es el lado izquierdo del objeto, no el tuyo.")
+        hint.setObjectName("muted")
+        hint.setWordWrap(True)
+        vl.addWidget(hint)
+        self.img_views_panel.setVisible(False)
+        self.img_views.toggled.connect(self.img_views_panel.setVisible)
+        f.addRow(self.img_views_panel)
         self.img_engine = self._engine_combo([
             ("Automático (Hunyuan3D 2.1)", "auto"),
             ("Hunyuan3D 2.1 — calidad", "hunyuan21"),

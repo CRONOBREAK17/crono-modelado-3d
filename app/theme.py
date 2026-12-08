@@ -143,6 +143,7 @@ QProgressBar::chunk {{ background:{grad}; border-radius:6px; }}
 
 QGroupBox {{ background:{p['glass2']}; border:1px solid {p['border_soft']}; border-radius:14px;
     margin-top:18px; padding:14px 10px 10px 10px; }}
+QFrame#subPanel {{ background:{p['glass2']}; border:1px solid {p['border_soft']}; border-radius:14px; }}
 QGroupBox::title {{ subcontrol-origin: margin; left:14px; top:2px; color:{p['accent']}; font-weight:600; }}
 QCheckBox {{ spacing:8px; }}
 QCheckBox::indicator {{ width:18px; height:18px; border:1px solid {p['border']}; border-radius:6px;
