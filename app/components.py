@@ -39,6 +39,7 @@ class Component:
     dest: str = ""  # relativo a MODELS_DIR (url)
     gated: bool = False
     script: str = "setup_gpu.ps1"  # env: instalador que se ejecuta
+    script_args: list[str] = field(default_factory=list)  # env: argumentos para el script
     marker: str = ""  # env: archivo (relativo a ROOT) que indica que quedó instalado
     # Rellenado en tiempo de ejecución
     files: list[dict] = field(default_factory=list)  # [{"path", "size", "url", "dest"}]

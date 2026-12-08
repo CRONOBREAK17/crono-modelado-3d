@@ -251,7 +251,7 @@ class DownloadManager:
         t.total = t.comp.size
         flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         proc = subprocess.Popen(
-            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script), *t.comp.script_args],
             cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
             encoding="utf-8", errors="replace", creationflags=flags,
         )
@@ -271,11 +271,20 @@ class DownloadManager:
             elif line.startswith("ERROR"):
                 t.message = line
             if t._cancel.is_set():
-                proc.kill()
+                _kill_tree(proc)
                 raise _Stopped()
         if proc.wait() != 0:
             err = next((l for l in reversed(t.log) if l.startswith("ERROR")), t.log[-1] if t.log else "")
             raise RuntimeError(err or f"{script.name} terminó con código {proc.returncode}")
+
+
+def _kill_tree(proc: subprocess.Popen) -> None:
+    """Corta el script y lo que haya lanzado (pip, curl, robocopy…)."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True,
+                       creationflags=subprocess.CREATE_NO_WINDOW)
+    else:
+        proc.kill()
 
 
 # ======================================================================= UI

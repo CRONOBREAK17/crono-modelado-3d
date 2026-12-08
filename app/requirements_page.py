@@ -150,6 +150,36 @@ class RequirementsPage(QWidget):
         lay.addWidget(card)
         self._render_models_dir()
 
+        # ---- Paquete sin internet
+        sec4 = QLabel("Llevar a una PC sin internet (USB)")
+        sec4.setObjectName("section")
+        lay.addWidget(sec4)
+        pk = QFrame()
+        pk.setObjectName("card")
+        pl = QVBoxLayout(pk)
+        pl.setContentsMargins(16, 12, 16, 12)
+        info = QLabel("Arma aquí (con internet, no hace falta NVIDIA) una carpeta con la app, el motor de IA "
+                      "(PyTorch CUDA y todas sus librerías), Python portátil y, si quieres, los modelos e "
+                      "instaladores. Cópiala a la USB, pégala en la otra PC y en Requisitos instala «Motor de IA»: "
+                      "se instala sin internet.")
+        info.setObjectName("muted")
+        info.setWordWrap(True)
+        pl.addWidget(info)
+        opts = QHBoxLayout()
+        self.pk_models = QCheckBox("Incluir modelos descargados")
+        self.pk_models.setChecked(True)
+        self.pk_inst = QCheckBox("Incluir instaladores (CUDA 12.4, VS C++, Git · ~7 GB)")
+        self.pk_inst.setChecked(True)
+        self.pk_unirig = QCheckBox("Incluir UniRig (~4 GB)")
+        for w in (self.pk_models, self.pk_inst, self.pk_unirig):
+            opts.addWidget(w)
+        opts.addStretch(1)
+        self.btn_pack = QPushButton("💾  Crear paquete sin internet…")
+        self.btn_pack.clicked.connect(self.make_offline_pack)
+        opts.addWidget(self.btn_pack)
+        pl.addLayout(opts)
+        lay.addWidget(pk)
+
         # ---- Componentes
         sec2 = QLabel("Componentes para descargar")
         sec2.setObjectName("section")
@@ -424,6 +454,49 @@ class RequirementsPage(QWidget):
         self.btn_dl.setEnabled(bool(sel))
         self.settings.setValue("selected_components",
                                ",".join(c.id for c in comps.CATALOG if self.boxes[c.id].isChecked()))
+
+    def make_offline_pack(self):
+        t = self.mgr.tasks.get("offline_pack")
+        if t and t.active:
+            self.open_downloads.emit()
+            return
+        dest = QFileDialog.getExistingDirectory(self, "Elige dónde crear el paquete (tu USB o un disco)",
+                                                str(Path.home()))
+        if not dest:
+            return
+        dest_p = Path(dest)
+        need = 8 * 1024 ** 3
+        if self.pk_inst.isChecked():
+            need += 7 * 1024 ** 3
+        if self.pk_unirig.isChecked():
+            need += 4 * 1024 ** 3
+        if self.pk_models.isChecked() and paths.MODELS_DIR.exists():
+            need += comps.folder_size(paths.MODELS_DIR)
+        free = comps.free_disk_bytes(dest_p)
+        if free and free < need:
+            if QMessageBox.question(
+                    self, "Paquete sin internet",
+                    f"El paquete ocupa ~{human(need)} y en {dest_p.anchor or dest} hay {human(free)} libres.\n"
+                    "¿Crear igualmente?") != QMessageBox.Yes:
+                return
+        args = ["-Dest", str(dest_p)]
+        if self.pk_models.isChecked():
+            args.append("-Models")
+        if self.pk_inst.isChecked():
+            args.append("-Installers")
+        if self.pk_unirig.isChecked():
+            args.append("-UniRig")
+        comp = comps.Component(
+            id="offline_pack", name="Paquete sin internet (USB)",
+            description=f"Se crea en {dest_p / 'CRONO MODELADO 3D'}", kind="env", estimate_bytes=need,
+            needed_for="Instalar en otra PC", recommended=False, script="make_offline_pack.ps1",
+            script_args=args)
+        self.mgr.enqueue(comp)
+        self.open_downloads.emit()
+        QMessageBox.information(
+            self, "Paquete sin internet",
+            f"Creando el paquete en:\n{dest_p / 'CRONO MODELADO 3D'}\n\nSigue el avance en ⬇︎ Descargas. "
+            "Si se corta, vuelve a pulsar el botón con la misma carpeta: retoma lo que falta.")
 
     def download_selected(self):
         self.settings.setValue("hf_token", self.token.text().strip())

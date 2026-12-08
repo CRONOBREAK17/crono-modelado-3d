@@ -19,15 +19,22 @@ Set-Location $PSScriptRoot
 $Root = $PSScriptRoot
 $Py = Join-Path $Root ".venv\Scripts\python.exe"
 $Vendor = Join-Path $Root "vendor"
+# Paquete sin internet (make_offline_pack.ps1): si existe offline\wheels\gpu se instala todo desde ahí.
+$Off = Join-Path $Root "offline"
+$W = Join-Path $Off "wheels\gpu"
+$Offline = Test-Path $W
+$UvArgs = if ($Offline) { @("--offline", "--no-index", "--find-links", $W) } else { @() }
+$PipArgs = if ($Offline) { "--no-index --find-links `"$W`"" } else { "" }
+if ($Offline) { $env:Path = "$Off\bin;$env:Path"; Write-Host "Instalando SIN INTERNET desde $Off" -ForegroundColor Cyan }
 
 function Step($t) { Write-Host "`n=== $t ===" -ForegroundColor Cyan }
 function Fail($t) { Write-Host "ERROR: $t" -ForegroundColor Red; exit 1 }
 
 # ---------------------------------------------------------------- chequeos
 Step "Verificando requisitos"
-if (-not (Get-Command nvidia-smi -ErrorAction SilentlyContinue)) { Fail "No encuentro nvidia-smi. Instala el driver NVIDIA." }
+if (-not (Get-Command nvidia-smi -ErrorAction SilentlyContinue)) { Fail "No encuentro nvidia-smi. Instala el driver NVIDIA. (Para llevar todo a otra PC sin internet usa «Crear paquete sin internet» en Requisitos.)" }
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader
-if (-not (Get-Command git -ErrorAction SilentlyContinue)) { Fail "Falta Git: https://git-scm.com/download/win" }
+if (-not $Offline -and -not (Get-Command git -ErrorAction SilentlyContinue)) { Fail "Falta Git: https://git-scm.com/download/win" }
 $nvcc = Get-Command nvcc -ErrorAction SilentlyContinue
 if (-not $nvcc) { Fail "Falta CUDA Toolkit (nvcc). Instala CUDA 12.4 y reabre PowerShell." }
 & nvcc --version | Select-String "release"
@@ -53,11 +60,13 @@ if (Test-Path $Py) {
     $ver = & $Py -c "import sys;print(f'{sys.version_info[0]}.{sys.version_info[1]}')" 2>$null
     if ($LASTEXITCODE -eq 0 -and $ver -eq "3.10") { $needVenv = $false }
 }
-if ($needVenv) { uv venv .venv --python 3.10 --clear }
-uv pip install --python $Py -r requirements-server.txt
+$PyBase = if ($Offline) { Join-Path $Off "python\cpython-3.10\python.exe" } else { "3.10" }
+if ($needVenv) { uv venv .venv --python $PyBase --clear }
+uv pip install --python $Py @UvArgs -r requirements-server.txt
 
 Step "PyTorch 2.5.1 + CUDA 12.4"
-uv pip install --python $Py torch==2.5.1 torchvision==0.20.1 torchaudio==2.5.1 --index-url https://download.pytorch.org/whl/cu124
+if ($Offline) { uv pip install --python $Py @UvArgs torch==2.5.1+cu124 torchvision==0.20.1+cu124 torchaudio==2.5.1+cu124 }
+else { uv pip install --python $Py torch==2.5.1 torchvision==0.20.1 torchaudio==2.5.1 --index-url https://download.pytorch.org/whl/cu124 }
 & $Py -c "import torch;assert torch.cuda.is_available(),'CUDA no disponible en torch';print('torch',torch.__version__,'GPU',torch.cuda.get_device_name(0))"
 if ($LASTEXITCODE -ne 0) { Fail "PyTorch no ve la GPU." }
 
@@ -71,31 +80,36 @@ $repos = @{
 if (-not $SkipSF3D) { $repos["stable-fast-3d"] = "https://github.com/Stability-AI/stable-fast-3d.git" }
 foreach ($name in $repos.Keys) {
     $dst = Join-Path $Vendor $name
-    if (Test-Path $dst) { Write-Host "$name ya existe" } else { git clone --depth 1 $repos[$name] $dst }
+    if (Test-Path $dst) { Write-Host "$name ya existe" }
+    elseif ($Offline) { Fail "El paquete no trae vendor\${name}: vuelve a crearlo." }
+    else { git clone --depth 1 $repos[$name] $dst }
 }
 
 # Instala requirements de cada repo sin tocar la versión de torch.
 function Install-Reqs($file) {
     if (-not (Test-Path $file)) { return }
     $tmp = Join-Path $env:TEMP ("crono3d_req_" + [guid]::NewGuid() + ".txt")
-    Get-Content $file | Where-Object { $_ -notmatch '^\s*(torch|torchvision|torchaudio|bpy|cupy)\b' } | Set-Content -Encoding ascii $tmp
-    uv pip install --python $Py -r $tmp
+    Get-Content $file | Where-Object {
+        $_ -notmatch '^\s*(torch|torchvision|torchaudio|bpy|cupy)\b' -and
+        -not ($Offline -and $_ -match '^\s*(--extra-index-url|--index-url|\./|\.\\)')
+    } | Set-Content -Encoding ascii $tmp
+    uv pip install --python $Py @UvArgs -r $tmp
     Remove-Item $tmp
 }
 
 Step "Dependencias de los modelos"
 Install-Reqs (Join-Path $Vendor "Hunyuan3D-2\requirements.txt")
 Install-Reqs (Join-Path $Vendor "Hunyuan3D-2.1\requirements.txt")
-uv pip install --python $Py diffusers transformers accelerate "rembg[gpu]" onnxruntime-gpu huggingface_hub pybind11 ninja spandrel
-uv pip install --python $Py -e (Join-Path $Vendor "Hunyuan3D-2")
+uv pip install --python $Py @UvArgs diffusers transformers accelerate "rembg[gpu]" onnxruntime-gpu huggingface_hub pybind11 ninja spandrel
+uv pip install --python $Py @UvArgs -e (Join-Path $Vendor "Hunyuan3D-2")
 
 # ------------------------------------------------- extensiones CUDA (C++)
 Step "Compilando rasterizador y renderer de texturas (tarda varios minutos)"
 $tex = Join-Path $Vendor "Hunyuan3D-2\hy3dgen\texgen"
 $cmd = "call `"$vcvars`" && set DISTUTILS_USE_SDK=1 && " +
-       "cd /d `"$tex\custom_rasterizer`" && `"$Py`" -m pip install --no-build-isolation . && " +
-       "cd /d `"$tex\differentiable_renderer`" && `"$Py`" -m pip install --no-build-isolation ."
-& uv pip install --python $Py pip setuptools wheel
+       "cd /d `"$tex\custom_rasterizer`" && `"$Py`" -m pip install --no-build-isolation $PipArgs . && " +
+       "cd /d `"$tex\differentiable_renderer`" && `"$Py`" -m pip install --no-build-isolation $PipArgs ."
+& uv pip install --python $Py @UvArgs pip setuptools wheel
 cmd /c $cmd
 if ($LASTEXITCODE -ne 0) { Fail "Falló la compilación de las extensiones de textura. Revisa CUDA 12.4 y VS Build Tools." }
 
@@ -104,7 +118,7 @@ if (-not $SkipSF3D) {
     $sf = Join-Path $Vendor "stable-fast-3d"
     Install-Reqs (Join-Path $sf "requirements.txt")
     $cmd = "call `"$vcvars`" && set DISTUTILS_USE_SDK=1 && cd /d `"$sf`" && " +
-           "`"$Py`" -m pip install --no-build-isolation ./texture_baker ./uv_unwrapper"
+           "`"$Py`" -m pip install --no-build-isolation $PipArgs ./texture_baker ./uv_unwrapper"
     cmd /c $cmd
     if ($LASTEXITCODE -ne 0) { Write-Host "AVISO: SF3D no compiló; el resto sigue funcionando." -ForegroundColor Yellow }
 }
@@ -113,7 +127,7 @@ if (-not $SkipSF3D) {
 # Carpeta de modelos elegida en la app (Requisitos) o <app>\models
 $Models = if ($env:CRONO3D_MODELS) { $env:CRONO3D_MODELS } else { Join-Path $Root "models" }
 $env:HF_HOME = Join-Path $Models "hf"
-if ($DownloadWeights) {
+if ($DownloadWeights -and -not $Offline) {
     Step "Descargando pesos (decenas de GB)"
     & $Py -c "from huggingface_hub import snapshot_download as d; d('tencent/Hunyuan3D-2.1', allow_patterns=['hunyuan3d-dit-v2-1/*']); d('tencent/Hunyuan3D-2', allow_patterns=['hunyuan3d-paint-v2-0-turbo/*','hunyuan3d-delight-v2-0/*','hunyuan3d-paint-v2-0/*']); d('tencent/Hunyuan3D-2mini', allow_patterns=['hunyuan3d-dit-v2-mini/*']); d('stabilityai/sdxl-turbo', allow_patterns=['*.json','*.txt','*fp16.safetensors'])"
 }
