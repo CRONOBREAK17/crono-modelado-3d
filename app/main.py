@@ -46,6 +46,7 @@ KIND_LABEL = {
     "bake": "Horneado PBR",
     "parts": "Partes",
     "rig": "Rig",
+    "vtuber": "Avatar VTuber",
     "export": "Exportar",
 }
 STATUS_KEY = {"queued": "muted", "running": "warn", "done": "ok", "error": "err"}
@@ -246,6 +247,7 @@ class MainWindow(QMainWindow):
         self.current_source: str | None = None  # "<job_id>/<salida>"
         self.current_local: Path | None = None  # modelo abierto desde disco
         self.pending_downloads: dict[str, Path] = {}
+        self.pending_vrm: dict[str, Path] = {}  # trabajo VTuber -> dónde guardar el .vrm
         self.viewer_ready = False
         self.theme_name = self.settings.value("theme", DEFAULT_THEME)
         if self.theme_name not in THEMES:
@@ -1077,7 +1079,63 @@ class MainWindow(QMainWindow):
         b.setObjectName("primary")
         b.clicked.connect(self.run_rig)
         f.addRow(b)
+
+        vbox = QGroupBox("Avatar VTuber (.vrm)")
+        vf = QFormLayout(vbox)
+        vnote = QLabel("Para un personaje de cuerpo entero, de frente y con los brazos un poco separados. Crea el "
+                       "esqueleto humanoide en pose T, la física del pelo, la boca que se abre y expresiones "
+                       "(A I U E O, parpadeo, mirar, alegre, enojado, triste, divertido y sorpresa). Se abre en "
+                       "VSeeFace, Warudo, VMagicMirror o VNyan.")
+        vnote.setWordWrap(True)
+        vnote.setObjectName("muted")
+        vf.addRow(vnote)
+        self.vt_title = QLineEdit(str(self.settings.value("vt_title", "Mi avatar")))
+        vf.addRow("Nombre", self.vt_title)
+        self.vt_author = QLineEdit(str(self.settings.value("vt_author", "")))
+        self.vt_author.setPlaceholderText("Tu nombre o el de tu estudio")
+        vf.addRow("Autor", self.vt_author)
+        self.vt_height = QDoubleSpinBox()
+        self.vt_height.setRange(0.5, 3.0)
+        self.vt_height.setSingleStep(0.05)
+        self.vt_height.setDecimals(2)
+        self.vt_height.setSuffix(" m")
+        self.vt_height.setValue(float(self.settings.value("vt_height", 1.6)))
+        vf.addRow("Altura", self.vt_height)
+        self.vt_hair = QSpinBox()
+        self.vt_hair.setRange(0, 16)
+        self.vt_hair.setSpecialValueText("Automático")
+        vf.addRow("Mechones con física", self.vt_hair)
+        self.vt_commercial = QCheckBox("Permitir uso comercial (lo que marque la licencia del VRM)")
+        self.vt_commercial.setChecked(str(self.settings.value("vt_commercial", "true")) == "true")
+        vf.addRow(self.vt_commercial)
+        vb = QPushButton("Crear avatar VTuber (.vrm)")
+        vb.setMinimumHeight(38)
+        vb.clicked.connect(self.run_vtuber)
+        vf.addRow(vb)
+        f.addRow(vbox)
         return w
+
+    def run_vtuber(self):
+        src = self._source_params()
+        if src is None:
+            return
+        title = self.vt_title.text().strip() or "Avatar"
+        s = self.settings
+        s.setValue("vt_title", title)
+        s.setValue("vt_author", self.vt_author.text().strip())
+        s.setValue("vt_height", self.vt_height.value())
+        s.setValue("vt_commercial", "true" if self.vt_commercial.isChecked() else "false")
+        start = Path(str(s.value("vt_dir", Path.home() / "Documents"))) / f"{title}.vrm"
+        dest, _ = QFileDialog.getSaveFileName(self, "Guardar avatar VRM", str(start), "Avatar VRM (*.vrm)")
+        if not dest:
+            return
+        s.setValue("vt_dir", str(Path(dest).parent))
+        params, files = src
+        params.update(title=title, author=self.vt_author.text().strip(), height=self.vt_height.value(),
+                      hair_chains=self.vt_hair.value(), commercial=self.vt_commercial.isChecked())
+        job = self._submit("vtuber", params, files)
+        if job:
+            self.pending_vrm[job["id"]] = Path(dest)
 
     def _save_rig_anims(self, *_):
         self.settings.setValue("rig_anims", ",".join(k for k, cb in self.rig_anims.items() if cb.isChecked()))
@@ -1573,6 +1631,14 @@ class MainWindow(QMainWindow):
                 return
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(ue_dest if "ue5_script" in saved else dest)))
             return
+        if job["id"] in self.pending_vrm and "vrm" in job.get("outputs", {}):
+            dest = self.pending_vrm.pop(job["id"])
+            try:
+                self.api.download(job["outputs"]["vrm"], dest)
+                self.statusBar().showMessage(f"Avatar guardado en {dest}", 15000)
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(dest.parent)))
+            except Exception as exc:  # noqa: BLE001
+                QMessageBox.warning(self, APP_NAME, f"No se pudo guardar el avatar:" + chr(10) + f"{exc}")
         if job["id"] == getattr(self, "_follow_job", None) and "mesh" in job["outputs"]:
             self._set_current(job)
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
+import numpy as np
 import trimesh
 
 from .. import blender_ops, config, profiles
@@ -449,6 +450,52 @@ def separate_character(ctx, params: dict) -> None:
                       + ", ".join(n for _, n, _ in pieces) + gone + hint)
 
 
+# ----------------------------------------------------------------- vtuber
+def vtuber(ctx, params: dict) -> None:
+    """Avatar VTuber (.vrm): esqueleto humanoide en pose T, pesos, física del pelo, boca que se abre y
+    expresiones (A I U E O, parpadeo, mirar, alegre, enojado, triste, divertido, sorpresa).
+    height: altura en metros. title/author/commercial: datos de la licencia del VRM.
+    Corre en CPU o GPU (análisis con ONNX) y Blender."""
+    from .. import vrm
+    from . import character_parts as CP
+    from . import vtuber_prep as VT
+
+    if not CP.ready() or not (config.MODELS_DIR / CP.POSE_FILE).exists():
+        raise RuntimeError("Faltan «Partes de personaje — análisis de cuerpo» y «— esqueleto (DWPose)». "
+                           "Descárgalos en Requisitos.")
+    if not blender_ops.available():
+        raise RuntimeError("Falta Blender (Requisitos → Blender 4.2 portable).")
+    mesh_path = resolve_input(ctx, params)
+    mesh = load_mesh(mesh_path)
+    height = float(params.get("height") or 1.6)
+    gpu = gpu_info().get("cuda", False)
+    work = ctx.dir / "vtuber"
+    guide = VT.prepare(mesh, work, height=height, use_gpu=gpu,
+                       progress=lambda f, m: ctx.progress(0.55 * f, m))
+    if not guide.get("face"):
+        ctx.progress(0.56, "No encontré la cara con claridad: el avatar sale sin expresiones")
+    ctx.progress(0.58, "Esqueleto, pose T, pesos, pelo y expresiones (Blender)")
+    rig = ctx.dir / "avatar_blender.glb"
+    res = blender_ops.run("vtuber.py", {"guide": str(work / "guide.json"), "dir": str(work), "output": str(rig),
+                                        "hair_chains": int(params.get("hair_chains") or 0)})
+    ctx.progress(0.9, "Creando el archivo VRM")
+    j = guide["joints"]
+    head_len = float(np.linalg.norm(np.array(j["headTop"]) - np.array(j["head"])))
+    name = "".join(ch for ch in str(params.get("title") or "avatar") if ch.isalnum() or ch in "-_ ").strip() or "avatar"
+    meta = {"title": str(params.get("title") or "Avatar"), "author": str(params.get("author") or ""),
+            "commercialUssageName": "Allow" if params.get("commercial", True) else "Disallow"}
+    out = ctx.dir / f"{name.replace(' ', '_')}.vrm"
+    info = vrm.convert(rig, out, meta=meta, hair_chains=res.get("hair_chains"), head_len=head_len)
+    ctx.add_output("vrm", out)
+    finish_mesh(ctx, rig)
+    ctx.job.params["_vtuber"] = {"expressions": info["expressions"], "hair_chains": info["hair_chains"],
+                                 "bones": info["bones"], "mouth_cut": res.get("mouth_cut", 0),
+                                 "face": bool(guide.get("face"))}
+    exp = len(info["expressions"])
+    ctx.progress(1.0, f"Listo: {out.name} · {info['bones']} huesos humanoides · {exp} expresiones · "
+                      f"{info['hair_chains']} mechones con física" + ("" if guide.get("face") else " · sin cara"))
+
+
 # -------------------------------------------------------------------- rig
 ANIM_CLIPS = ("idle", "walk", "run", "jump", "climb", "swim", "fly", "crawl", "flex")
 SPECIES = ("auto", "humanoid", "quadruped", "bird", "snake", "fish", "spider", "insect", "dragon", "generic")
@@ -714,5 +761,6 @@ RUNNERS = {
     "bake": bake,
     "parts": separate_parts,
     "rig": rig,
+    "vtuber": vtuber,
     "export": export,
 }

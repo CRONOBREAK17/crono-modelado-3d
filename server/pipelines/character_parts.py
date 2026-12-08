@@ -544,7 +544,9 @@ def segment(mesh: trimesh.Trimesh, parser, pose=None, points: int = 900_000, siz
         kp = keypoints_3d(pose, views0, az_front, center, radius, size)
     if kp is not None:
         names = _skeleton_labels(topo, A, cent_of(topo, center, lo, d, r), kp, atr_lab, H)
-        info = {"front_azimuth": az_front, "device": parser.device, "skeleton": True}
+        info = {"front_azimuth": az_front, "device": parser.device, "skeleton": True,
+                # Para el flujo VTuber: puntos del esqueleto y el marco (mundo = centro + x·r + y·u + z·d).
+                "_kp": kp, "_frame": (center, d, r, u), "_H": H, "_lo": lo}
         return names.astype(str), info
     # Sin esqueleto: sólo el análisis de ropa + geometría.
     idx = {p: i for i, p in enumerate(PARTS)}

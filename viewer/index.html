@@ -43,6 +43,13 @@
   #anim button { background: rgba(255,255,255,.04); color: var(--text); border: 1px solid rgba(255,255,255,.14); border-radius: 9px; padding: 4px 9px; cursor: pointer; font: inherit; transition: all .18s; }
   #anim button:hover { border-color: var(--accent); }
   #anim button.on { background: linear-gradient(90deg, var(--accent), var(--accent2)); border-color: transparent; color: #fff; }
+  #expr { position: absolute; right: 10px; bottom: 46px; display: none; align-items: center; gap: 5px; flex-wrap: wrap; max-width: 46%; justify-content: flex-end;
+    background: rgba(14,12,31,.62); backdrop-filter: blur(10px); border: 1px solid rgba(255,255,255,.08); border-radius: 12px; padding: 6px 8px; }
+  #expr.on { display: flex; }
+  #expr .k { font-size: 9.5px; font-weight: 700; letter-spacing: 2px; color: var(--accent); margin: 0 4px; }
+  #expr button { background: rgba(255,255,255,.04); color: var(--text); border: 1px solid rgba(255,255,255,.14); border-radius: 9px; padding: 3px 8px; cursor: pointer; font: inherit; font-size: 11.5px; transition: all .18s; }
+  #expr button:hover { border-color: var(--accent); }
+  #expr button.on { background: linear-gradient(90deg, var(--accent), var(--accent2)); border-color: transparent; color: #fff; }
   @keyframes shimmer { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
 </style>
 <script type="importmap">
@@ -64,6 +71,7 @@
   <button id="bReset" data-tip="Vuelve a encuadrar la cámara sobre el modelo.">Centrar</button>
 </div>
 <div id="anim"><span class="k">ANIMACIÓN</span><span id="animClips"></span><button id="aPlay" title="Pausa o reanuda">❚❚</button></div>
+<div id="expr"><span class="k">EXPRESIONES</span><span id="exprBtns"></span><button id="eBlink" class="on" title="Parpadeo automático">Parpadeo</button></div>
 <div id="hud"></div>
 <script type="module">
 import * as THREE from 'three';
@@ -356,12 +364,74 @@ aPlay.onclick = () => {
 };
 window.getAnimations = () => actions.map(a => a.getClip().name);
 
+// ---------------------------------------------------------------- expresiones (shape keys / VRM)
+const exprBar = document.getElementById('expr'), exprBtns = document.getElementById('exprBtns');
+const eBlink = document.getElementById('eBlink');
+const EXPR_ORDER = ['A', 'I', 'U', 'E', 'O', 'Blink', 'Blink_L', 'Blink_R', 'Joy', 'Angry', 'Sorrow', 'Fun', 'Surprised',
+  'LookLeft', 'LookRight', 'LookUp', 'LookDown'];
+const EXPR_LABEL = { Blink: 'Parpadeo', Blink_L: 'Guiño I', Blink_R: 'Guiño D', Joy: 'Alegría', Angry: 'Enojo', Sorrow: 'Tristeza',
+  Fun: 'Diversión', Surprised: 'Sorpresa', LookLeft: 'Mira ←', LookRight: 'Mira →', LookUp: 'Mira ↑', LookDown: 'Mira ↓' };
+let morphMeshes = [], exprTarget = {}, exprNow = {}, exprActive = null, blinkOn = true, nextBlink = 0, blinkT = -1;
+function setupExpressions(root) {
+  morphMeshes = []; exprTarget = {}; exprNow = {}; exprActive = null; exprBtns.innerHTML = '';
+  const names = new Set();
+  root.traverse(o => {
+    if (o.isMesh && o.morphTargetDictionary && o.morphTargetInfluences) {
+      morphMeshes.push(o);
+      Object.keys(o.morphTargetDictionary).forEach(n => names.add(n));
+    }
+  });
+  if (!names.size) { exprBar.classList.remove('on'); return; }
+  const list = [...names].sort((a, b) => {
+    const ia = EXPR_ORDER.indexOf(a), ib = EXPR_ORDER.indexOf(b);
+    return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib) || a.localeCompare(b);
+  });
+  list.forEach(n => {
+    exprTarget[n] = 0; exprNow[n] = 0;
+    const b = document.createElement('button');
+    b.textContent = EXPR_LABEL[n] || n;
+    b.onclick = () => {
+      const on = exprActive !== n;
+      if (exprActive) exprTarget[exprActive] = 0;
+      exprBtns.querySelectorAll('button').forEach(x => x.classList.remove('on'));
+      exprActive = on ? n : null;
+      if (on) { exprTarget[n] = 1; b.classList.add('on'); }
+    };
+    exprBtns.appendChild(b);
+  });
+  eBlink.style.display = names.has('Blink') ? '' : 'none';
+  exprBar.classList.add('on');
+}
+eBlink.onclick = () => { blinkOn = !blinkOn; eBlink.classList.toggle('on', blinkOn); };
+function tickExpressions(dt) {
+  if (!morphMeshes.length) return;
+  const now = performance.now() / 1000;
+  let blink = 0;
+  if (blinkOn && exprNow.Blink !== undefined && exprActive !== 'Blink') {
+    if (blinkT < 0 && now > nextBlink) { blinkT = 0; nextBlink = now + 2.5 + Math.random() * 3.5; }
+    if (blinkT >= 0) { blinkT += dt; const k = blinkT / 0.16; blink = k < 1 ? Math.sin(Math.PI * k) : 0; if (k >= 1) blinkT = -1; }
+  }
+  const a = 1 - Math.exp(-dt * 14);
+  for (const n in exprTarget) exprNow[n] += (exprTarget[n] - exprNow[n]) * a;
+  for (const m of morphMeshes) {
+    const d = m.morphTargetDictionary;
+    for (const n in d) {
+      let v = exprNow[n] || 0;
+      if (n === 'Blink') v = Math.max(v, blink);
+      m.morphTargetInfluences[d[n]] = v;
+    }
+  }
+}
+window.setExpression = n => { for (const k in exprTarget) exprTarget[k] = k === n ? 1 : 0; exprActive = n || null; };
+window.getExpressions = () => Object.keys(exprTarget);
+
 window.loadModel = function (url) {
   document.getElementById('empty').style.display = 'none';
   hud.textContent = 'Cargando…';
   loader.load(url, gltf => {
     if (current) { scene.remove(current); disposeModel(current); }
     setupAnimations(gltf);
+    setupExpressions(gltf.scene);
     shrinkTextures(gltf.scene);
     if (skeleton) { scene.remove(skeleton); skeleton = null; }
     originalMaps.clear();
@@ -402,7 +472,7 @@ toggle('bRot', v => { controls.autoRotate = v; });
 document.getElementById('bReset').onclick = () => current && frame(current);
 
 resize();
-renderer.setAnimationLoop(() => { tickParticles(); if (mixer) mixer.update(frameDt); controls.update(); renderer.render(scene, camera); });
+renderer.setAnimationLoop(() => { tickParticles(); if (mixer) mixer.update(frameDt); tickExpressions(frameDt); controls.update(); renderer.render(scene, camera); });
 
 const q = new URLSearchParams(location.search).get('model');
 if (q) window.loadModel(q);
