@@ -88,6 +88,10 @@ TIPS: dict[str, tuple[str, str, str, str]] = {
                 "(armas, capa) con nombre propio; sirve con ropa o armadura. Objeto: corta por los pliegues "
                 "(tapas, asas, ruedas).",
                 "Personaje usa dos modelos ligeros (descárgalos en Requisitos) y funciona en CPU o GPU."),
+    "pt_complete": ("Completar piezas", "La IA HoloPart reconstruye lo que no se veía de cada pieza (el torso bajo "
+                    "el brazo, la pierna bajo la falda) y la deja cerrada.",
+                    "Úsalo para imprimir piezas por separado o para quitar algo (casco, mochila) sin dejar huecos.",
+                    "Necesita GPU y «HoloPart» en Requisitos (3.8 GB, unos 8 GB de VRAM). Sin GPU sólo tapa los cortes."),
     "pt_cap": ("Tapar los cortes", "Cierra el hueco que queda donde se separó cada pieza.",
                "Déjalo activado para que cada pieza se vea sólida sola (quitar el casco no deja la cabeza hueca "
                "por el borde).", "Lo que estaba tapado (la cabeza bajo el casco) no se inventa: sólo se cierra el borde."),

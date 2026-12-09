@@ -193,6 +193,13 @@ CATALOG: list[Component] = [
         recommended=False,
     ),
     Component(
+        id="holopart", kind="hf", name="HoloPart — completar piezas",
+        description="Reconstruye la parte oculta de cada pieza al separar (MIT, VAST-AI). "
+                    "GPU, unos 8 GB de VRAM.",
+        repo="VAST-AI/HoloPart", exclude=["*.md", "*.gitattributes"],
+        estimate_bytes=int(3.83e9), needed_for="Completar piezas", recommended=False,
+    ),
+    Component(
         id="blender", kind="blender", name="Blender 4.2 LTS (portable)",
         description="Se usa sin ventana para exportar FBX, retopología a quads y rig.",
         estimate_bytes=int(0.42 * GB), needed_for="FBX, Remesh quads, Rig",

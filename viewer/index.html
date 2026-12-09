@@ -89,6 +89,7 @@
   <button id="bRot" data-tip="Gira el modelo solo, ideal para revisarlo o grabar una vista previa.">Girar</button>
   <button id="bEnv" data-tip="Fondos HDRI (playa, desierto, bosque…), fuerza de la luz y rotación del entorno.">Entorno</button>
   <button id="bMove" data-tip="Mueve, gira o escala el modelo con flechas o con números, y aplícalo al archivo.">Mover</button>
+  <button id="bEdit" data-tip="Pinta la textura o esculpe la forma (suavizar, inflar, hundir, aplanar) arrastrando sobre el modelo.">Editar</button>
   <button id="bReset" data-tip="Vuelve a encuadrar la cámara sobre el modelo.">Centrar</button>
 </div>
 <div id="anim"><span class="k">ANIMACIÓN</span><span id="animClips"></span><button id="aPlay" title="Pausa o reanuda">❚❚</button></div>
@@ -110,6 +111,15 @@
   <div class="row3"><span>Escala</span><input type="number" step="0.01" data-f="s0"><input type="number" step="0.01" data-f="s1"><input type="number" step="0.01" data-f="s2"></div>
   <div class="btns"><button id="xReset">Restablecer</button><button id="xFloor">Al suelo</button><button id="xApply" class="main">Aplicar al modelo</button></div>
   <div class="note">Rotación en grados. «Aplicar» guarda el cambio en el archivo como una versión nueva (sirve para exportar).</div>
+</div>
+<div id="editPanel" class="panel"><span class="k">EDITAR</span>
+  <div class="btns"><button data-e="paint" class="on">Pintar</button><button data-e="smooth">Suavizar</button><button data-e="inflate">Inflar</button><button data-e="deflate">Hundir</button><button data-e="flatten">Aplanar</button></div>
+  <label id="edColorRow">Color <input type="color" id="edColor" value="#d23c3c"></label>
+  <label>Tamaño <input type="range" id="edSize" min="0.005" max="0.3" step="0.005" value="0.05"></label>
+  <label>Fuerza <input type="range" id="edStr" min="0.05" max="1" step="0.05" value="0.5"></label>
+  <label>Dureza <input type="range" id="edHard" min="0" max="0.95" step="0.05" value="0.4"></label>
+  <div class="btns"><button id="edUndo">Deshacer</button><button id="edSave" class="main">Guardar versión</button></div>
+  <div class="note">Arrastra con el botón izquierdo sobre el modelo. Fuera del modelo, con la rueda o el botón derecho sigues moviendo la cámara. «Guardar versión» crea una versión nueva; la textura conserva su resolución original.</div>
 </div>
 <div id="hud"></div>
 <script type="module">
@@ -595,13 +605,353 @@ function panelToggle(btnId, panelId, onShow) {
   b.onclick = () => {
     const on = !p.classList.contains('on');
     document.querySelectorAll('.panel').forEach(x => x.classList.remove('on'));
-    document.querySelectorAll('#bEnv, #bMove').forEach(x => x.classList.remove('on'));
+    document.querySelectorAll('#bEnv, #bMove, #bEdit').forEach(x => x.classList.remove('on'));
+    moveOn = false; detachGizmo(); editOn = false; brush.visible = false;
     p.classList.toggle('on', on); b.classList.toggle('on', on);
     onShow && onShow(on);
   };
 }
-panelToggle('bEnv', 'envPanel', on => { if (moveOn && on) { moveOn = false; detachGizmo(); } });
+panelToggle('bEnv', 'envPanel');
 panelToggle('bMove', 'movePanel', on => { moveOn = on; on ? attachGizmo() : detachGizmo(); });
+panelToggle('bEdit', 'editPanel', on => { editOn = on; if (on && edTool === 'paint') forceTexture(); });
+
+// ---------------------------------------------------------------- editar: pincel de textura y de forma
+// Todo corre aquí en el visor (WebGL: usa la tarjeta de video si hay, si no la CPU). «Guardar versión»
+// sube sólo lo que cambió (posiciones y una capa de pintura) y el servidor lo aplica al GLB original.
+let editOn = false, edTool = 'paint', currentGltf = null, stroke = null;
+const edUndo = [];
+const ray = new THREE.Raycaster();
+const ndc = new THREE.Vector2();
+const $ = id => document.getElementById(id);
+const brush = new THREE.Mesh(new THREE.RingGeometry(0.92, 1, 48),
+  new THREE.MeshBasicMaterial({ color: 0x00e5ff, transparent: true, opacity: 0.9, depthTest: false, side: THREE.DoubleSide }));
+brush.renderOrder = 999; brush.visible = false; scene.add(brush);
+let modelR = 1;
+
+function edState(mesh) {
+  if (mesh.userData.ed) return mesh.userData.ed;
+  const g = mesh.geometry, P = g.attributes.position, n = P.count;
+  if (!g.boundingBox) g.computeBoundingBox();
+  const eps = g.boundingBox.getSize(new THREE.Vector3()).length() * 1e-6 + 1e-12;
+  // Los GLB repiten vértices en las costuras de UV: se agrupan por posición para no abrir grietas.
+  const keys = new Map(), grp = new Int32Array(n);
+  let ng = 0;
+  for (let i = 0; i < n; i++) {
+    const k = Math.round(P.getX(i) / eps) + ',' + Math.round(P.getY(i) / eps) + ',' + Math.round(P.getZ(i) / eps);
+    let gi = keys.get(k);
+    if (gi === undefined) { gi = ng++; keys.set(k, gi); }
+    grp[i] = gi;
+  }
+  const gp = new Float32Array(ng * 3);
+  for (let i = 0; i < n; i++) { const o = grp[i] * 3; gp[o] = P.getX(i); gp[o + 1] = P.getY(i); gp[o + 2] = P.getZ(i); }
+  const mStart = new Int32Array(ng + 1), mList = new Int32Array(n);
+  for (let i = 0; i < n; i++) mStart[grp[i] + 1]++;
+  for (let i = 0; i < ng; i++) mStart[i + 1] += mStart[i];
+  const fill = mStart.slice(0, ng);
+  for (let i = 0; i < n; i++) mList[fill[grp[i]]++] = i;
+  const tri = g.index ? Int32Array.from(g.index.array) : Int32Array.from({ length: n - n % 3 }, (_, i) => i);
+  const nt = tri.length / 3;
+  const tStart = new Int32Array(ng + 1), tList = new Int32Array(tri.length);
+  for (let j = 0; j < tri.length; j++) tStart[grp[tri[j]] + 1]++;
+  for (let i = 0; i < ng; i++) tStart[i + 1] += tStart[i];
+  const tf = tStart.slice(0, ng);
+  for (let j = 0; j < tri.length; j++) tList[tf[grp[tri[j]]]++] = (j / 3) | 0;
+  const ed = { mesh, g, P, n, grp, ng, gp, mStart, mList, tri, nt, tStart, tList, gn: new Float32Array(ng * 3), geoDirty: false };
+  groupNormals(ed);
+  return (mesh.userData.ed = ed);
+}
+
+function groupNormals(ed) {
+  const { gp, gn, tri, grp, nt } = ed;
+  gn.fill(0);
+  for (let t = 0; t < nt; t++) {
+    const a = grp[tri[3 * t]] * 3, b = grp[tri[3 * t + 1]] * 3, c = grp[tri[3 * t + 2]] * 3;
+    const ux = gp[b] - gp[a], uy = gp[b + 1] - gp[a + 1], uz = gp[b + 2] - gp[a + 2];
+    const vx = gp[c] - gp[a], vy = gp[c + 1] - gp[a + 1], vz = gp[c + 2] - gp[a + 2];
+    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    for (const o of [a, b, c]) { gn[o] += nx; gn[o + 1] += ny; gn[o + 2] += nz; }
+  }
+  for (let i = 0; i < gn.length; i += 3) {
+    const l = Math.hypot(gn[i], gn[i + 1], gn[i + 2]) || 1;
+    gn[i] /= l; gn[i + 1] /= l; gn[i + 2] /= l;
+  }
+}
+
+function writeGeometry(ed, groups) {
+  const { P, gp, gn, mStart, mList } = ed;
+  const N = ed.g.attributes.normal;
+  const list = groups || Array.from({ length: ed.ng }, (_, i) => i);
+  for (const gi of list) {
+    for (let k = mStart[gi]; k < mStart[gi + 1]; k++) {
+      const v = mList[k];
+      P.setXYZ(v, gp[3 * gi], gp[3 * gi + 1], gp[3 * gi + 2]);
+      if (N) N.setXYZ(v, gn[3 * gi], gn[3 * gi + 1], gn[3 * gi + 2]);
+    }
+  }
+  P.needsUpdate = true;
+  if (N) N.needsUpdate = true;
+}
+
+function pick(e) {
+  const r = canvas.getBoundingClientRect();
+  ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+  ray.setFromCamera(ndc, camera);
+  return ray.intersectObject(current, true).find(h => h.object.isMesh && h.face) || null;
+}
+
+function falloff(t) {
+  const h = +$('edHard').value;
+  if (t <= h) return 1;
+  const u = Math.min(1, (t - h) / (1 - h + 1e-6));
+  return 1 - u * u * (3 - 2 * u);
+}
+
+function hitLocal(ed, hit) {
+  const f = hit.face, b = hit.barycoord, gp = ed.gp;
+  if (!b) return ed.mesh.worldToLocal(hit.point.clone());
+  const out = new THREE.Vector3();
+  [[f.a, b.x], [f.b, b.y], [f.c, b.z]].forEach(([v, w]) => {
+    const o = ed.grp[v] * 3;
+    out.x += gp[o] * w; out.y += gp[o + 1] * w; out.z += gp[o + 2] * w;
+  });
+  return out;
+}
+
+function brushRadius(mesh) {
+  return (+$('edSize').value * modelR) / (mesh.matrixWorld.getMaxScaleOnAxis() || 1);
+}
+
+function nearGroups(ed, c, r) {
+  const sel = [], wts = [], gp = ed.gp, r2 = r * r;
+  for (let i = 0; i < ed.ng; i++) {
+    const dx = gp[3 * i] - c.x, dy = gp[3 * i + 1] - c.y, dz = gp[3 * i + 2] - c.z, d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 < r2) { sel.push(i); wts.push(falloff(Math.sqrt(d2) / r)); }
+  }
+  return [sel, wts];
+}
+
+function sculptDab(ed, c, r, sel, wts) {
+  const gp = ed.gp, gn = ed.gn, s = +$('edStr').value;
+  if (edTool === 'inflate' || edTool === 'deflate') {
+    const amt = (edTool === 'inflate' ? 1 : -1) * s * r * 0.12;
+    sel.forEach((gi, k) => { for (let a = 0; a < 3; a++) gp[3 * gi + a] += gn[3 * gi + a] * amt * wts[k]; });
+  } else if (edTool === 'smooth') {
+    const next = sel.map(gi => {
+      let x = 0, y = 0, z = 0, cnt = 0;
+      for (let k = ed.tStart[gi]; k < ed.tStart[gi + 1]; k++) {
+        const t = ed.tList[k];
+        for (let j = 0; j < 3; j++) {
+          const o = ed.grp[ed.tri[3 * t + j]];
+          if (o === gi) continue;
+          x += gp[3 * o]; y += gp[3 * o + 1]; z += gp[3 * o + 2]; cnt++;
+        }
+      }
+      return cnt ? [x / cnt, y / cnt, z / cnt] : null;
+    });
+    sel.forEach((gi, k) => {
+      const v = next[k]; if (!v) return;
+      const w = Math.min(1, s * wts[k] * 0.7);
+      for (let a = 0; a < 3; a++) gp[3 * gi + a] += (v[a] - gp[3 * gi + a]) * w;
+    });
+  } else if (edTool === 'flatten') {
+    const nrm = new THREE.Vector3();
+    sel.forEach((gi, k) => nrm.add(new THREE.Vector3(gn[3 * gi], gn[3 * gi + 1], gn[3 * gi + 2]).multiplyScalar(wts[k])));
+    if (nrm.lengthSq() < 1e-12) return;
+    nrm.normalize();
+    sel.forEach((gi, k) => {
+      const d = (gp[3 * gi] - c.x) * nrm.x + (gp[3 * gi + 1] - c.y) * nrm.y + (gp[3 * gi + 2] - c.z) * nrm.z;
+      const w = Math.min(1, s * wts[k] * 0.6);
+      for (let a = 0; a < 3; a++) gp[3 * gi + a] -= nrm.getComponent(a) * d * w;
+    });
+  }
+  groupNormals(ed);
+  writeGeometry(ed, sel);
+  ed.geoDirty = true;
+  stroke.touched.add(ed);
+}
+
+function mapOf(mesh) {
+  const m = Array.isArray(mesh.material) ? null : (mesh.userData.origMat || mesh.material);
+  return m ? (originalMaps.get(m) || m.map) : null;
+}
+
+function paintState(t) {
+  if (t.userData.pt) return t.userData.pt;
+  const img = t.image, W = img.width, H = img.height;
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const x = c.getContext('2d', { willReadFrequently: true });
+  x.drawImage(img, 0, 0);
+  const pt = { t, c, x, W, H, disp: x.getImageData(0, 0, W, H), layer: new ImageData(W, H), dirty: false };
+  if (img.close) img.close();
+  t.image = c; t.needsUpdate = true;
+  return (t.userData.pt = pt);
+}
+
+function paintDab(ed, c, r, sel) {
+  const t = mapOf(ed.mesh), uv = ed.g.attributes.uv;
+  if (!t || !t.image || !uv) { hud.textContent = 'Este modelo no tiene textura para pintar: usa Smart UV o Textura primero.'; return; }
+  const pt = paintState(t), { W, H } = pt, D = pt.disp.data, L = pt.layer.data;
+  const col = new THREE.Color($('edColor').value), cr = col.r * 255, cg = col.g * 255, cb = col.b * 255;
+  const s = +$('edStr').value, gp = ed.gp, grp = ed.grp, tri = ed.tri;
+  const seen = new Set();
+  for (const gi of sel) for (let k = ed.tStart[gi]; k < ed.tStart[gi + 1]; k++) seen.add(ed.tList[k]);
+  let x0 = W, y0 = H, x1 = -1, y1 = -1;
+  for (const tt of seen) {
+    const v = [tri[3 * tt], tri[3 * tt + 1], tri[3 * tt + 2]];
+    const U = v.map(i => uv.getX(i) * W), V = v.map(i => uv.getY(i) * H);
+    const Q = v.map(i => grp[i] * 3);
+    const den = (V[1] - V[2]) * (U[0] - U[2]) + (U[2] - U[1]) * (V[0] - V[2]);
+    if (Math.abs(den) < 1e-9) continue;
+    const minx = Math.max(0, Math.floor(Math.min(...U))), maxx = Math.min(W - 1, Math.ceil(Math.max(...U)));
+    const miny = Math.max(0, Math.floor(Math.min(...V))), maxy = Math.min(H - 1, Math.ceil(Math.max(...V)));
+    for (let py = miny; py <= maxy; py++) for (let px = minx; px <= maxx; px++) {
+      const X = px + 0.5, Y = py + 0.5;
+      const w0 = ((V[1] - V[2]) * (X - U[2]) + (U[2] - U[1]) * (Y - V[2])) / den;
+      const w1 = ((V[2] - V[0]) * (X - U[2]) + (U[0] - U[2]) * (Y - V[2])) / den;
+      const w2 = 1 - w0 - w1;
+      if (w0 < -0.02 || w1 < -0.02 || w2 < -0.02) continue;
+      const ex = w0 * gp[Q[0]] + w1 * gp[Q[1]] + w2 * gp[Q[2]] - c.x;
+      const ey = w0 * gp[Q[0] + 1] + w1 * gp[Q[1] + 1] + w2 * gp[Q[2] + 1] - c.y;
+      const ez = w0 * gp[Q[0] + 2] + w1 * gp[Q[1] + 2] + w2 * gp[Q[2] + 2] - c.z;
+      const d = Math.sqrt(ex * ex + ey * ey + ez * ez);
+      if (d >= r) continue;
+      const a = s * falloff(d / r) * 0.5;
+      if (a <= 0) continue;
+      const o = (py * W + px) * 4;
+      D[o] += (cr - D[o]) * a; D[o + 1] += (cg - D[o + 1]) * a; D[o + 2] += (cb - D[o + 2]) * a;
+      const la = L[o + 3] / 255, na = a + la * (1 - a);
+      L[o] = (cr * a + L[o] * la * (1 - a)) / na; L[o + 1] = (cg * a + L[o + 1] * la * (1 - a)) / na;
+      L[o + 2] = (cb * a + L[o + 2] * la * (1 - a)) / na; L[o + 3] = na * 255;
+      if (px < x0) x0 = px; if (px > x1) x1 = px; if (py < y0) y0 = py; if (py > y1) y1 = py;
+    }
+  }
+  if (x1 < 0) return;
+  pt.x.putImageData(pt.disp, 0, 0, x0, y0, x1 - x0 + 1, y1 - y0 + 1);
+  t.needsUpdate = true; pt.dirty = true;
+}
+
+function beginStroke(hit) {
+  const ed = edState(hit.object);
+  stroke = { last: null, touched: new Set() };
+  if (edTool === 'paint') {
+    const t = mapOf(hit.object);
+    if (t && t.image) { const pt = paintState(t); edUndo.push({ pt, disp: pt.disp.data.slice(), layer: pt.layer.data.slice() }); }
+  } else edUndo.push({ ed, gp: ed.gp.slice() });
+  const paints = edUndo.filter(u => u.pt);
+  if (paints.length > 6) edUndo.splice(edUndo.indexOf(paints[0]), 1);
+  if (edUndo.length > 20) edUndo.shift();
+}
+
+function dab(hit) {
+  const ed = edState(hit.object), c = hitLocal(ed, hit), r = brushRadius(hit.object);
+  if (stroke.last && stroke.last.obj === hit.object && stroke.last.c.distanceTo(c) < r * 0.25) return;
+  stroke.last = { obj: hit.object, c };
+  const [sel, wts] = nearGroups(ed, c, r);
+  if (!sel.length) return;
+  if (edTool === 'paint') paintDab(ed, c, r, sel); else sculptDab(ed, c, r, sel, wts);
+}
+
+function endStroke() {
+  for (const ed of stroke.touched) {
+    writeGeometry(ed);  // normales de todo el modelo (los bordes del trazo también cambian)
+    ed.g.computeBoundingBox(); ed.g.computeBoundingSphere();
+    if (ed.mesh.isSkinnedMesh) { ed.mesh.computeBoundingBox(); ed.mesh.computeBoundingSphere(); }
+  }
+  stroke = null;
+}
+
+function showBrush(hit) {
+  brush.visible = !!hit;
+  if (!hit) return;
+  const n = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
+  brush.position.copy(hit.point).addScaledVector(n, modelR * 0.002);
+  brush.lookAt(hit.point.clone().add(n));
+  brush.scale.setScalar(+$('edSize').value * modelR);
+  brush.material.color.set(edTool === 'paint' ? $('edColor').value : 0x00e5ff);
+}
+
+canvas.addEventListener('pointerdown', e => {
+  if (!editOn || !current || e.button !== 0) return;
+  const hit = pick(e);
+  if (!hit) return;  // fuera del modelo: la cámara gira como siempre
+  e.stopImmediatePropagation(); e.preventDefault();
+  try { canvas.setPointerCapture(e.pointerId); } catch (_) { /* puntero sintético */ }
+  beginStroke(hit); dab(hit);
+}, { capture: true });
+canvas.addEventListener('pointermove', e => {
+  if (!editOn || !current) return;
+  const hit = pick(e);
+  showBrush(hit);
+  if (stroke) { e.stopImmediatePropagation(); if (hit) dab(hit); }
+}, { capture: true });
+window.addEventListener('pointerup', () => { if (stroke) endStroke(); });
+canvas.addEventListener('pointerleave', () => { brush.visible = false; });
+
+document.querySelectorAll('#editPanel button[data-e]').forEach(b => b.onclick = () => {
+  edTool = b.dataset.e;
+  document.querySelectorAll('#editPanel button[data-e]').forEach(x => x.classList.toggle('on', x === b));
+  $('edColorRow').style.display = edTool === 'paint' ? '' : 'none';
+  if (edTool === 'paint') forceTexture();
+});
+function forceTexture() {
+  if (!tex) $('bTex').click();
+  if (viewMode !== 'tex') document.querySelector('#modes button[data-m=tex]').click();
+}
+$('edUndo').onclick = () => {
+  const u = edUndo.pop();
+  if (!u) return;
+  if (u.pt) {
+    u.pt.disp.data.set(u.disp); u.pt.layer.data.set(u.layer);
+    u.pt.x.putImageData(u.pt.disp, 0, 0); u.pt.t.needsUpdate = true;
+  } else {
+    u.ed.gp.set(u.gp); groupNormals(u.ed); writeGeometry(u.ed);
+    u.ed.g.computeBoundingSphere();
+    if (u.ed.mesh.isSkinnedMesh) u.ed.mesh.computeBoundingSphere();
+  }
+};
+$('edSave').onclick = async () => {
+  if (!current || !currentGltf) return;
+  const parser = currentGltf.parser, fd = new FormData(), man = { meshes: [], textures: [] };
+  const painted = new Set();
+  current.traverse(o => {
+    if (!o.isMesh) return;
+    const t = mapOf(o);
+    if (t && t.userData.pt && t.userData.pt.dirty) painted.add(t);
+    const ed = o.userData.ed, a = parser.associations.get(o);
+    if (!ed || !ed.geoDirty || !a || a.meshes === undefined) return;
+    const k = man.meshes.length, pos = new Float32Array(ed.n * 3), nor = new Float32Array(ed.n * 3);
+    const N = ed.g.attributes.normal;
+    for (let i = 0; i < ed.n; i++) {
+      pos[3 * i] = ed.P.getX(i); pos[3 * i + 1] = ed.P.getY(i); pos[3 * i + 2] = ed.P.getZ(i);
+      const gi = ed.grp[i] * 3;
+      nor[3 * i] = ed.gn[gi]; nor[3 * i + 1] = ed.gn[gi + 1]; nor[3 * i + 2] = ed.gn[gi + 2];
+    }
+    fd.append('files', new Blob([pos.buffer]), `pos_${k}.bin`);
+    fd.append('files', new Blob([nor.buffer]), `nor_${k}.bin`);
+    man.meshes.push({ mesh: a.meshes, primitive: a.primitives || 0, count: ed.n, pos: `pos_${k}.bin`, nor: `nor_${k}.bin`, normals: !!N });
+  });
+  for (const t of painted) {
+    const a = parser.associations.get(t);
+    if (!a || a.textures === undefined) continue;
+    const pt = t.userData.pt, c = document.createElement('canvas');
+    c.width = pt.W; c.height = pt.H; c.getContext('2d').putImageData(pt.layer, 0, 0);
+    const blob = await new Promise(res => c.toBlob(res, 'image/png'));
+    const k = man.textures.length;
+    fd.append('files', blob, `paint_${k}.png`);
+    man.textures.push({ texture: a.textures, layer: `paint_${k}.png` });
+  }
+  if (!man.meshes.length && !man.textures.length) { hud.textContent = 'No hay cambios que guardar.'; return; }
+  fd.append('manifest', JSON.stringify(man));
+  hud.textContent = 'Subiendo los cambios…';
+  try {
+    const r = await fetch('/edits', { method: 'POST', body: fd });
+    if (!r.ok) throw new Error(await r.text());
+    const j = await r.json();
+    console.log('@crono ' + JSON.stringify({ ev: 'edit', edit: j.id }));
+    hud.textContent = 'Guardando como versión nueva…';
+  } catch (err) { hud.textContent = 'No se pudo guardar: ' + err.message; }
+};
+window.editStats = () => ({ undo: edUndo.length, tool: edTool, on: editOn });
 
 window.loadModel = function (url) {
   document.getElementById('empty').style.display = 'none';
@@ -614,6 +964,8 @@ window.loadModel = function (url) {
     if (skeleton) { scene.remove(skeleton); skeleton = null; }
     originalMaps.clear();
     current = gltf.scene;
+    currentGltf = gltf;
+    edUndo.length = 0; stroke = null;
     scene.add(current);
     let tris = 0, verts = 0, bones = 0;
     current.traverse(o => {
@@ -631,6 +983,7 @@ window.loadModel = function (url) {
     }
     applyModes();
     frame(current);
+    modelR = Math.max(...new THREE.Box3().setFromObject(current).getSize(new THREE.Vector3()).toArray()) || 1;
     document.getElementById('modes').classList.add('on');
     if (moveOn) attachGizmo();
     placeSwarm();

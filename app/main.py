@@ -51,6 +51,7 @@ KIND_LABEL = {
     "print3d": "Impresión 3D",
     "uv": "Smart UV",
     "transform": "Transformar",
+    "edit": "Editado",
 }
 STATUS_KEY = {"queued": "muted", "running": "warn", "done": "ok", "error": "err"}
 # Cabecera de cada pestaña: (etiqueta pequeña, título, descripción).
@@ -1034,14 +1035,18 @@ class MainWindow(QMainWindow):
         self.pt_cap = QCheckBox("Tapar los cortes (cada pieza cerrada)")
         self.pt_cap.setChecked(True)
         pf.addRow(self.pt_cap)
+        self.pt_complete = QCheckBox("Completar lo oculto de cada pieza (IA con GPU)")
+        pf.addRow(self.pt_complete)
 
         def mode_changed():
             char = self.pt_mode.currentData() == "character"
             pf.setRowVisible(self.pt_count, not char)
             self.pt_cap.setVisible(char)
+            self.pt_cap.setEnabled(not self.pt_complete.isChecked())
             self.pt_remove.setPlaceholderText("Ej: casco, mochila, otros  (vacío = nada)" if char
                                               else "Ej: 2  (vacío = no quitar nada)")
         self.pt_mode.currentIndexChanged.connect(mode_changed)
+        self.pt_complete.toggled.connect(mode_changed)
         mode_changed()
         pb = QPushButton("Separar partes")
         pb.setMinimumHeight(36)
@@ -1466,15 +1471,19 @@ class MainWindow(QMainWindow):
         box(self, "Impresión 3D", chr(10).join(lines))
 
     def _on_viewer_event(self, data: dict):
-        """Mensajes del visor: «Aplicar al modelo» del panel Mover."""
-        if data.get("ev") != "transform":
+        """Mensajes del visor: «Aplicar al modelo» (Mover) y «Guardar versión» (Editar)."""
+        ev = data.get("ev")
+        if ev not in ("transform", "edit"):
             return
         src = self._source_params()
         if src is None:
             return
         params, files = src
-        params["matrix"] = [float(x) for x in data.get("matrix") or []]
-        self._submit("transform", params, files)
+        if ev == "transform":
+            params["matrix"] = [float(x) for x in data.get("matrix") or []]
+        else:
+            params["edit"] = str(data.get("edit") or "")
+        self._submit(ev, params, files)
 
     def run_parts(self):
         src = self._source_params()
@@ -1489,6 +1498,7 @@ class MainWindow(QMainWindow):
         else:
             remove = [int(x) for x in re.findall(r"\d+", self.pt_remove.text())]
             params.update(mode="shape", parts=self.pt_count.value(), remove=remove)
+        params["complete"] = self.pt_complete.isChecked()
         self._submit("parts", params, files)
 
     def _asset_name(self) -> str:

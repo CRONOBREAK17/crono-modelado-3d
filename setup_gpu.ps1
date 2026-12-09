@@ -100,7 +100,7 @@ function Install-Reqs($file) {
 Step "Dependencias de los modelos"
 Install-Reqs (Join-Path $Vendor "Hunyuan3D-2\requirements.txt")
 Install-Reqs (Join-Path $Vendor "Hunyuan3D-2.1\requirements.txt")
-uv pip install --python $Py @UvArgs diffusers transformers accelerate "rembg[gpu]" onnxruntime-gpu huggingface_hub pybind11 ninja spandrel
+uv pip install --python $Py @UvArgs diffusers transformers accelerate "rembg[gpu]" onnxruntime-gpu huggingface_hub pybind11 ninja spandrel einops jaxtyping typeguard peft omegaconf scikit-image
 uv pip install --python $Py @UvArgs -e (Join-Path $Vendor "Hunyuan3D-2")
 
 # ------------------------------------------------- extensiones CUDA (C++)

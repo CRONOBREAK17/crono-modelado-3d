@@ -87,6 +87,24 @@ async def create_job(
     return job.to_dict()
 
 
+@app.post("/edits")
+async def upload_edit(manifest: str = Form(...), files: list[UploadFile] = File(default=[])):
+    """El visor sube aquí lo que pintaste o esculpiste; luego la app crea el trabajo «edit» con este id."""
+    import uuid
+
+    try:
+        man = json.loads(manifest)
+    except json.JSONDecodeError as exc:
+        raise HTTPException(400, f"manifest no es JSON: {exc}") from exc
+    eid = uuid.uuid4().hex[:12]
+    d = config.DATA_DIR / "edits" / eid
+    d.mkdir(parents=True, exist_ok=True)
+    for f in files:
+        (d / _SAFE.sub("_", Path(f.filename or "file").name)).write_bytes(await f.read())
+    (d / "manifest.json").write_text(json.dumps(man), encoding="utf-8")
+    return {"id": eid}
+
+
 @app.get("/jobs")
 def list_jobs(limit: int = 100):
     return [j.to_dict() for j in manager.list()[:limit]]

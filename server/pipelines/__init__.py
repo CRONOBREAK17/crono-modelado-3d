@@ -379,11 +379,32 @@ def bake(ctx, params: dict) -> None:
 
 
 # ------------------------------------------------------------- partes
+def _complete_parts(ctx, pieces: list, start: float = 0.55, end: float = 0.85) -> tuple[list, str]:
+    """Completa la parte oculta de cada pieza. GPU: HoloPart (IA). CPU o sin el modelo: tapa los cortes.
+
+    Devuelve las piezas nuevas y cómo se hizo (para el mensaje final)."""
+    from . import character_parts as CP
+    from . import part_complete as PC
+
+    if gpu_info().get("cuda", False) and PC.ready():
+        def prog(f, msg):
+            ctx.progress(start + (end - start) * f, msg)
+
+        try:
+            return PC.complete(pieces, progress=prog), "completadas con IA (HoloPart)"
+        except Exception as exc:  # noqa: BLE001 - sin VRAM u otro fallo: sigue con el método simple
+            ctx.progress(start, f"HoloPart falló ({exc}); tapo los cortes sin IA")
+    ctx.progress(start, "Cerrando cada pieza (tapar cortes, sin IA)")
+    why = "cortes tapados (para reconstruir lo oculto con IA hace falta GPU y «HoloPart» en Requisitos)"
+    return [CP.cap_holes(p)[0] for p in pieces], why
+
+
 def separate_parts(ctx, params: dict) -> None:
     """Separa el modelo en partes (tapa, cuerpo, ruedas…) por sus pliegues. Sin IA: CPU o GPU igual.
 
     parts: 0 = automático, o cuántas partes. remove: números de parte a quitar (1 = la más grande).
-    mode: "shape" (por pliegues, cualquier objeto) | "character" (personaje: cabeza, brazos, manos…)."""
+    mode: "shape" (por pliegues, cualquier objeto) | "character" (personaje: cabeza, brazos, manos…).
+    complete: reconstruir la parte oculta de cada pieza (GPU con HoloPart; CPU: tapar los cortes)."""
     if params.get("mode") == "character":
         return separate_character(ctx, params)
     from . import parts as P
@@ -398,7 +419,12 @@ def separate_parts(ctx, params: dict) -> None:
     keep = [(i + 1, p) for i, p in enumerate(pieces) if (i + 1) not in remove]
     if not keep:
         raise ValueError("No puedes quitar todas las partes.")
-    ctx.progress(0.7, f"Guardando {len(keep)} partes")
+    how = ""
+    if params.get("complete"):
+        done, how = _complete_parts(ctx, [p for _, p in keep], 0.4, 0.85)
+        keep = [(n, q) for (n, _), q in zip(keep, done)]
+        how = f" · {how}"
+    ctx.progress(0.88, f"Guardando {len(keep)} partes")
     scene = trimesh.Scene()
     for n, p in keep:
         scene.add_geometry(p, node_name=f"Parte_{n}", geom_name=f"Parte_{n}")
@@ -414,7 +440,8 @@ def separate_parts(ctx, params: dict) -> None:
     share = [round(100 * p.area / mesh.area) for _, p in keep]
     ctx.job.params["_parts"] = [{"n": n, "faces": len(p.faces), "area_pct": a} for (n, p), a in zip(keep, share)]
     gone = f" · quitadas: {', '.join(map(str, sorted(remove)))}" if remove else ""
-    ctx.progress(1.0, f"Listo: {len(pieces)} partes ({', '.join(f'{n}: {a}%' for (n, _), a in zip(keep, share))}){gone}")
+    ctx.progress(1.0, f"Listo: {len(pieces)} partes ({', '.join(f'{n}: {a}%' for (n, _), a in zip(keep, share))})"
+                      f"{gone}{how}")
 
 
 def separate_character(ctx, params: dict) -> None:
@@ -433,9 +460,16 @@ def separate_character(ctx, params: dict) -> None:
     names, info = CP.segment(mesh, parser, pose=pose, progress=ctx.progress)
     ctx.progress(0.88, "Guardando las piezas")
     remove = {str(x) for x in (params.get("remove") or [])}
-    pieces = [(k, n, p) for k, n, p in CP.split(mesh, names, cap=bool(params.get("cap", True))) if k not in remove]
+    complete = bool(params.get("complete"))
+    pieces = [(k, n, p) for k, n, p in CP.split(mesh, names, cap=bool(params.get("cap", True)) and not complete)
+              if k not in remove]
     if not pieces:
         raise ValueError("No puedes quitar todas las partes.")
+    how = ""
+    if complete:
+        done, how = _complete_parts(ctx, [p for _, _, p in pieces], 0.6, 0.86)
+        pieces = [(k, n, q) for (k, n, _), q in zip(pieces, done)]
+        how = f" · {how}"
     scene = trimesh.Scene()
     for key, name, p in pieces:
         scene.add_geometry(p, node_name=name, geom_name=key)
@@ -456,7 +490,7 @@ def separate_character(ctx, params: dict) -> None:
     hint = "" if info.get("skeleton") else (" · sin esqueleto: descarga «Partes de personaje — esqueleto» "
                                              "en Requisitos para cortar mejor brazos y manos")
     ctx.progress(1.0, f"Listo ({info['device']}): {len(pieces)} piezas — "
-                      + ", ".join(n for _, n, _ in pieces) + gone + hint)
+                      + ", ".join(n for _, n, _ in pieces) + gone + how + hint)
 
 
 # ----------------------------------------------------------------- vtuber
@@ -820,6 +854,133 @@ def transform_model(ctx, params: dict) -> None:
     ctx.progress(1.0, "Listo: posición, rotación y escala aplicadas al modelo")
 
 
+def _drop_unused_images(gltf: dict, binc: bytearray) -> tuple[dict, bytearray]:
+    """Quita las imágenes que ya no usa ninguna textura y compacta el buffer (si no, cada guardado
+    dejaría la textura vieja dentro del archivo)."""
+    used_img = {t.get("source") for t in gltf.get("textures", [])}
+    for t in gltf.get("textures", []):
+        for ext in (t.get("extensions") or {}).values():
+            used_img.add(ext.get("source"))
+    images = gltf.get("images", [])
+    keep = [i for i in range(len(images)) if i in used_img]
+    remap_img = {old: new for new, old in enumerate(keep)}
+    if images:
+        gltf["images"] = [images[i] for i in keep]
+    for t in gltf.get("textures", []):
+        if t.get("source") is not None:
+            t["source"] = remap_img[t["source"]]
+        for ext in (t.get("extensions") or {}).values():
+            if ext.get("source") is not None:
+                ext["source"] = remap_img[ext["source"]]
+
+    refs = []  # todos los dicts que apuntan a un bufferView (accesores, imágenes, extensiones)
+
+    def walk(o):
+        if isinstance(o, dict):
+            if isinstance(o.get("bufferView"), int):
+                refs.append(o)
+            for v in o.values():
+                walk(v)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v)
+
+    walk({k: v for k, v in gltf.items() if k != "bufferViews"})
+    new_bin, new_bvs, remap = bytearray(), [], {}
+    for old in sorted({r["bufferView"] for r in refs}):
+        bv = dict(gltf["bufferViews"][old])
+        start = bv.get("byteOffset", 0)
+        new_bin += b"\x00" * (-len(new_bin) % 16)
+        chunk = binc[start:start + bv["byteLength"]]
+        bv["byteOffset"] = len(new_bin)
+        new_bin += chunk
+        remap[old] = len(new_bvs)
+        new_bvs.append(bv)
+    for r in refs:
+        r["bufferView"] = remap[r["bufferView"]]
+    gltf["bufferViews"] = new_bvs
+    return gltf, new_bin
+
+
+def edit_model(ctx, params: dict) -> None:
+    """Aplica al GLB lo que pintaste o esculpiste en el visor (params["edit"]: id de /edits).
+
+    Posiciones y normales nuevas por primitiva; la pintura es una capa transparente que se agranda a
+    la resolución original de la textura y se pone encima. Lo demás (esqueleto, shape keys) no cambia."""
+    import io
+    import json as _json
+    import re as _re
+
+    from PIL import Image
+
+    from .. import vrm
+
+    eid = str(params.get("edit") or "")
+    if not _re.fullmatch(r"[0-9a-f]{6,32}", eid):
+        raise ValueError("Falta el id de la edición")
+    d = config.DATA_DIR / "edits" / eid
+    man = _json.loads((d / "manifest.json").read_text(encoding="utf-8"))
+    src = resolve_input(ctx, params)
+    if src.suffix.lower() != ".glb":
+        raise ValueError("Para guardar lo editado, el modelo tiene que ser GLB")
+    gltf, binc = vrm.read_glb(src)
+    ctx.progress(0.2, "Aplicando la forma nueva")
+    for m in man.get("meshes", []):
+        prim = gltf["meshes"][int(m["mesh"])]["primitives"][int(m.get("primitive") or 0)]
+        attrs = prim["attributes"]
+        count = gltf["accessors"][attrs["POSITION"]]["count"]
+        pos = np.frombuffer((d / Path(m["pos"]).name).read_bytes(), "<f4").reshape(-1, 3)
+        if len(pos) != count:
+            raise ValueError("La edición no corresponde a este modelo (cambió el número de vértices)")
+        ai = vrm.add_acc(gltf, binc, pos, "VEC3")
+        gltf["accessors"][ai]["min"] = [float(x) for x in pos.min(0)]
+        gltf["accessors"][ai]["max"] = [float(x) for x in pos.max(0)]
+        attrs["POSITION"] = ai
+        nor = np.frombuffer((d / Path(m["nor"]).name).read_bytes(), "<f4").reshape(-1, 3)
+        if len(nor) == count and ("NORMAL" in attrs or m.get("normals")):
+            attrs["NORMAL"] = vrm.add_acc(gltf, binc, nor, "VEC3")
+    ctx.progress(0.5, "Pintando la textura")
+    for t in man.get("textures", []):
+        tex = gltf["textures"][int(t["texture"])]
+        img_i = tex.get("source")
+        if img_i is None:
+            for ext in (tex.get("extensions") or {}).values():
+                img_i = ext.get("source", img_i)
+        im = gltf["images"][img_i]
+        if "bufferView" in im:
+            bv = gltf["bufferViews"][im["bufferView"]]
+            raw = bytes(binc[bv.get("byteOffset", 0): bv.get("byteOffset", 0) + bv["byteLength"]])
+        else:
+            raw = (src.parent / im["uri"]).read_bytes()
+        base = Image.open(io.BytesIO(raw)).convert("RGBA")
+        layer = Image.open(d / Path(t["layer"]).name).convert("RGBA").resize(base.size, Image.LANCZOS)
+        out_img = Image.alpha_composite(base, layer)
+        if Image.open(io.BytesIO(raw)).mode in ("RGB", "L", "P"):
+            out_img = out_img.convert("RGB")
+        buf = io.BytesIO()
+        out_img.save(buf, "PNG", optimize=False)
+        data = buf.getvalue()
+        binc += b"\x00" * (-len(binc) % 4)
+        gltf["bufferViews"].append({"buffer": 0, "byteOffset": len(binc), "byteLength": len(data)})
+        binc += data
+        gltf["images"].append({"bufferView": len(gltf["bufferViews"]) - 1, "mimeType": "image/png",
+                               "name": f"{im.get('name') or 'textura'}_pintada"})
+        tex["source"] = len(gltf["images"]) - 1
+        tex.pop("extensions", None)
+    gltf, binc = _drop_unused_images(gltf, binc)
+    out = ctx.dir / "model.glb"
+    vrm.write_glb(out, gltf, binc)
+    if (src.parent / "textures").is_dir():
+        shutil.copytree(src.parent / "textures", ctx.dir / "textures", dirs_exist_ok=True)
+    finish_mesh(ctx, out)
+    parts = []
+    if man.get("meshes"):
+        parts.append("forma")
+    if man.get("textures"):
+        parts.append("pintura")
+    ctx.progress(1.0, "Listo: guardé " + " y ".join(parts) + " como versión nueva")
+
+
 RUNNERS = {
     "import": import_model,
     "image_to_3d": image_to_3d,
@@ -837,4 +998,5 @@ RUNNERS = {
     "print3d": print3d,
     "uv": smart_uv,
     "transform": transform_model,
+    "edit": edit_model,
 }

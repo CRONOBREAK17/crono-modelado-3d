@@ -146,7 +146,8 @@ foreach ($s in $sets) {
     Get-Wheels $P $W @("-c", $cons, "-r", $clean)
 }
 Get-Wheels $P $W @("-c", $cons, "diffusers", "transformers", "accelerate", "rembg[gpu]", "onnxruntime-gpu",
-                   "huggingface_hub", "pybind11", "ninja", "spandrel")
+                   "huggingface_hub", "pybind11", "ninja", "spandrel", "einops", "jaxtyping", "typeguard",
+                   "peft", "omegaconf", "scikit-image")
 Build-Sdists $P $W
 }
 
