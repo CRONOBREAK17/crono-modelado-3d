@@ -99,7 +99,14 @@ class RequirementsPage(QWidget):
         head.addWidget(self.checks_toggle)
         head.addWidget(self.checks_summary)
         head.addStretch(1)
+        self.btn_base = QPushButton("🧰  Instalar lo básico (sin modelos)…")
+        self.btn_base.setObjectName("primary")
+        self.btn_base.setToolTip("Revisa qué tiene esta PC y baja de internet Blender, el motor de IA y los "
+                                 "programas que necesita (Git, Visual Studio C++, CUDA). No baja modelos.")
+        self.btn_base.clicked.connect(self.show_base_setup)
+        head.addWidget(self.btn_base)
         lay.addLayout(head)
+        self.base_dialog = None
         self.checks_card = QFrame()
         self.checks_card.setObjectName("card")
         self.checks_grid = QGridLayout(self.checks_card)
@@ -602,6 +609,17 @@ class RequirementsPage(QWidget):
                "desde ahí. Lleva las dos carpetas juntas, una al lado de la otra.\n\n" if in_place and models else "")
             + "Sigue el avance en ⬇︎ Descargas. "
             "Si se corta, vuelve a pulsar el botón con la misma carpeta: retoma lo que falta.")
+
+    def show_base_setup(self):
+        from .base_setup import BaseSetupDialog
+
+        if self.base_dialog is None:
+            self.base_dialog = BaseSetupDialog(self.mgr, self.window(), open_downloads=self.open_downloads.emit)
+        else:
+            self.base_dialog.check()
+        self.base_dialog.show()
+        self.base_dialog.raise_()
+        self.base_dialog.activateWindow()
 
     def install_local(self):
         t = self.mgr.tasks.get("install_local")

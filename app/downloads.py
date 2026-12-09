@@ -257,7 +257,7 @@ class DownloadManager:
         failed = [d.comp.name for i in t.comp.wait_for
                   if (d := self.tasks.get(i)) and d.status != "completado" and not d.comp.installed()]
         if failed:
-            raise RuntimeError("No se completó: " + ", ".join(failed) + ". Reanúdalo y vuelve a crear el paquete.")
+            raise RuntimeError("Antes falló: " + ", ".join(failed) + ". Reintenta ese paso y luego éste.")
         script = ROOT / (t.comp.script or "setup_gpu.ps1")
         if not script.exists():
             raise RuntimeError(f"No encuentro {script}")

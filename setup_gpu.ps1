@@ -29,6 +29,9 @@ if ($Offline) { $env:Path = "$Off\bin;$env:Path"; Write-Host "Instalando SIN INT
 
 function Step($t) { Write-Host "`n=== $t ===" -ForegroundColor Cyan }
 function Fail($t) { Write-Host "ERROR: $t" -ForegroundColor Red; exit 1 }
+# Lo recién instalado (CUDA, Git, VS) pone su ruta en el PATH del sistema: se relee para no reabrir la app.
+$env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User") + ";" + $env:Path
+if ([Environment]::GetEnvironmentVariable("CUDA_PATH", "Machine")) { $env:CUDA_PATH = [Environment]::GetEnvironmentVariable("CUDA_PATH", "Machine") }
 
 # ---------------------------------------------------------------- chequeos
 Step "Verificando requisitos"

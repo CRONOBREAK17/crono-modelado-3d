@@ -28,5 +28,5 @@ def test_pack_fails_if_a_download_failed(monkeypatch):
     dl.status = "error"
     mgr.tasks["rembg"] = dl
     monkeypatch.setattr(comps.Component, "installed", lambda self: False)
-    with pytest.raises(RuntimeError, match="No se completó"):
+    with pytest.raises(RuntimeError, match="Antes fall"):
         mgr._run_env(Task(comp=_pack(["rembg"]), total=1))
