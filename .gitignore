@@ -2,7 +2,7 @@
 .venv/
 .venv_cpu/
 .venv_unirig/
-vendor/
+/vendor/
 models/
 tools/
 

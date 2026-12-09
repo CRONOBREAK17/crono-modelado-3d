@@ -48,6 +48,9 @@ KIND_LABEL = {
     "rig": "Rig",
     "vtuber": "Avatar VTuber",
     "export": "Exportar",
+    "print3d": "Impresión 3D",
+    "uv": "Smart UV",
+    "transform": "Transformar",
 }
 STATUS_KEY = {"queued": "muted", "running": "warn", "done": "ok", "error": "err"}
 # Cabecera de cada pestaña: (etiqueta pequeña, título, descripción).
@@ -61,6 +64,8 @@ TAB_INFO = {
              "Limpia, abre o vacía, centra, escala, crea LODs y hornea un low poly con texturas PBR."),
     "rig": ("ESQUELETO", "Rig y animación", "Humanoides, animales, aves, serpientes, peces, arañas, insectos o dragones."),
     "export": ("EXPORTAR", "Lleva tu modelo al motor", "GLB, OBJ, FBX, .blend o un paquete que se importa solo en UE5."),
+    "print": ("IMPRESIÓN 3D", "Listo para tu impresora",
+              "Revisa huecos, paredes finas y voladizos, y exporta STL o 3MF en milímetros."),
 }
 IMAGE_FILTER = "Imágenes (*.png *.jpg *.jpeg *.webp)"
 MESH_FILTER = "Modelos 3D (*.glb *.gltf *.obj *.fbx *.ply)"
@@ -248,6 +253,7 @@ class MainWindow(QMainWindow):
         self.current_local: Path | None = None  # modelo abierto desde disco
         self.pending_downloads: dict[str, Path] = {}
         self.pending_vrm: dict[str, Path] = {}  # trabajo VTuber -> dónde guardar el .vrm
+        self.pending_print: dict[str, Path] = {}  # trabajo de impresión 3D -> carpeta de destino
         self.viewer_ready = False
         self.theme_name = self.settings.value("theme", DEFAULT_THEME)
         if self.theme_name not in THEMES:
@@ -521,6 +527,7 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self._page(self._tab_game(), *TAB_INFO["game"]), "Juego")
         self.tabs.addTab(self._page(self._tab_rig(), *TAB_INFO["rig"]), "Rig")
         self.tabs.addTab(self._page(self._tab_export(), *TAB_INFO["export"]), "Exportar")
+        self.tabs.addTab(self._page(self._tab_print(), *TAB_INFO["print"]), "Imprimir 3D")
 
         # Centro: visor
         # El visor corre en otro proceso: si el controlador de vídeo falla, la app no se cierra.
@@ -529,6 +536,7 @@ class MainWindow(QMainWindow):
         self.view = RemoteViewer()
         self.view.set_background(QColor(palette(self.theme_name)["viewer_bg"]))
         self.view.crashed.connect(self._on_viewer_crashed)
+        self.view.pageEvent.connect(self._on_viewer_event)
         self.view.loadFinished.connect(lambda ok: ok and (self._viewer_theme(), self._resend_busy()))
         self.view.setHtml("<body style='background:transparent;color:#8f88c2;font:14px Segoe UI;"
                           "display:flex;align-items:center;justify-content:center;height:95vh'>"
@@ -741,6 +749,10 @@ class MainWindow(QMainWindow):
         self.txt_shape = self._engine_combo([("Hunyuan3D 2.1", "hunyuan21"), ("Hunyuan3D 2 mini", "hunyuan2mini"),
                                              ("Stable Fast 3D", "sf3d")])
         f.addRow("Motor 3D", self.txt_shape)
+        self.txt_tpose = QCheckBox("Pose en T (personajes listos para riggear)")
+        self.txt_tpose.setChecked(self.settings.value("txt_tpose", "false") == "true")
+        self.txt_tpose.toggled.connect(lambda v: self.settings.setValue("txt_tpose", "true" if v else "false"))
+        f.addRow(self.txt_tpose)
         self.txt_texture = QCheckBox("Generar textura PBR")
         self.txt_texture.setChecked(True)
         f.addRow(self.txt_texture)
@@ -996,6 +1008,17 @@ class MainWindow(QMainWindow):
         bf.addRow(bb)
         f.addRow(box)
 
+        ubox = QGroupBox("Smart UV (desplegar UV limpias)")
+        uf = QFormLayout(ubox)
+        uf.setVerticalSpacing(10)
+        self.uv_res = self._engine_combo([("2K (2048)", "2048"), ("4K (4096)", "4096"), ("1K (1024)", "1024")])
+        uf.addRow("Textura", self.uv_res)
+        ub = QPushButton("Rehacer UV del modelo actual")
+        ub.setMinimumHeight(36)
+        ub.clicked.connect(self.run_uv)
+        uf.addRow(ub)
+        f.addRow(ubox)
+
         pbox = QGroupBox("Separar en partes")
         pf = QFormLayout(pbox)
         pf.setVerticalSpacing(10)
@@ -1025,6 +1048,53 @@ class MainWindow(QMainWindow):
         pb.clicked.connect(self.run_parts)
         pf.addRow(pb)
         f.addRow(pbox)
+        return w
+
+    def _tab_print(self) -> QWidget:
+        w = QWidget()
+        f = QFormLayout(w)
+        self.pr_name = QLineEdit("modelo")
+        f.addRow("Nombre", self.pr_name)
+        self.pr_height = QDoubleSpinBox()
+        self.pr_height.setRange(1.0, 2000.0)
+        self.pr_height.setDecimals(1)
+        self.pr_height.setSingleStep(10.0)
+        self.pr_height.setValue(float(self.settings.value("pr_height", 100.0)))
+        self.pr_height.setSuffix(" mm")
+        f.addRow("Alto final", self.pr_height)
+        self.pr_wall = QDoubleSpinBox()
+        self.pr_wall.setRange(0.1, 10.0)
+        self.pr_wall.setDecimals(2)
+        self.pr_wall.setSingleStep(0.1)
+        self.pr_wall.setValue(float(self.settings.value("pr_wall", 0.8)))
+        self.pr_wall.setSuffix(" mm")
+        f.addRow("Pared mínima", self.pr_wall)
+        self.pr_repair = QCheckBox("Reparar: tapar huecos y orientar caras")
+        self.pr_repair.setChecked(True)
+        f.addRow(self.pr_repair)
+        box = QGroupBox("Formatos")
+        bl = QHBoxLayout(box)
+        self.pr_stl = QCheckBox("STL")
+        self.pr_3mf = QCheckBox("3MF")
+        self.pr_stl.setChecked(True)
+        self.pr_3mf.setChecked(True)
+        bl.addWidget(self.pr_stl)
+        bl.addWidget(self.pr_3mf)
+        f.addRow(box)
+        c = QPushButton("Comprobar imprimibilidad")
+        c.setMinimumHeight(36)
+        c.clicked.connect(lambda: self.run_print(check_only=True))
+        f.addRow(c)
+        b = QPushButton("Exportar para imprimir")
+        b.setMinimumHeight(38)
+        b.setObjectName("primary")
+        b.clicked.connect(lambda: self.run_print(check_only=False))
+        f.addRow(b)
+        hint = QLabel("Se guarda en la carpeta de Exportar, con Z hacia arriba y apoyado en la cama. "
+                      "Pared mínima ≈ el diámetro de tu boquilla (0.4 mm → 0.8 mm de pared).")
+        hint.setWordWrap(True)
+        hint.setObjectName("muted")
+        f.addRow(hint)
         return w
 
     def _tab_rig(self) -> QWidget:
@@ -1297,7 +1367,7 @@ class MainWindow(QMainWindow):
         self._submit("text_to_3d", {
             "prompt": prompt, "engine": self.txt_engine.currentData(),
             "shape_engine": self.txt_shape.currentData(), "texture": self.txt_texture.isChecked(),
-            "seed": self.txt_seed.value(),
+            "seed": self.txt_seed.value(), "t_pose": self.txt_tpose.isChecked(),
         })
 
     def run_texture(self):
@@ -1346,6 +1416,65 @@ class MainWindow(QMainWindow):
         params.update(name=self._asset_name(), target_faces=self.bk_faces.value(), quads=self.bk_quads.isChecked(),
                       resolution=int(self.bk_res.currentData()), maps=maps)
         self._submit("bake", params, files)
+
+    def run_uv(self):
+        src = self._source_params()
+        if src is None:
+            return
+        params, files = src
+        params.update(name=self._asset_name(), resolution=int(self.uv_res.currentData()))
+        self._submit("uv", params, files)
+
+    def run_print(self, check_only: bool = False):
+        src = self._source_params()
+        if src is None:
+            return
+        params, files = src
+        formats = [] if check_only else [n for n, cb in (("stl", self.pr_stl), ("3mf", self.pr_3mf)) if cb.isChecked()]
+        if not check_only and not formats:
+            QMessageBox.information(self, APP_NAME, "Elige STL, 3MF o los dos.")
+            return
+        self.settings.setValue("pr_height", self.pr_height.value())
+        self.settings.setValue("pr_wall", self.pr_wall.value())
+        name = "".join(ch for ch in self.pr_name.text() if ch.isalnum() or ch in "-_") or "modelo"
+        params.update(name=name, height_mm=self.pr_height.value(), min_wall_mm=self.pr_wall.value(),
+                      repair=self.pr_repair.isChecked(), formats=formats)
+        job = self._submit("print3d", params, files)
+        if job:
+            self.pending_print[job["id"]] = Path(self.ex_dir.text())
+
+    def _show_print_report(self, job: dict, saved: list[Path]):
+        r = job.get("params", {}).get("_print")
+        if not r:
+            return
+        sx, sy, sz = r["size_mm"]
+        lines = [("✔ Listo para imprimir" if r["printable"] else "✖ Necesita arreglos antes de imprimir"), "",
+                 f"Tamaño: {sx:g} × {sy:g} × {sz:g} mm",
+                 f"Malla cerrada: {'sí' if r['watertight'] else 'no'} · huecos: {r['holes']:,} · "
+                 f"no-manifold: {r['non_manifold']:,} · piezas: {r['bodies']}",
+                 f"Paredes de menos de {r['min_wall_mm']:g} mm: {r['thin_fraction'] * 100:.1f} % · "
+                 f"voladizos > 45°: {r['overhang_fraction'] * 100:.0f} %"]
+        if r.get("volume_cm3"):
+            lines.append(f"Volumen: {r['volume_cm3']:g} cm³ (≈ {r['pla_grams']:g} g de PLA si fuera macizo)")
+        if r["issues"]:
+            lines += ["", "Problemas:"] + [f"• {t}" for t in r["issues"]]
+        if r["tips"]:
+            lines += ["", "Consejos:"] + [f"• {t}" for t in r["tips"]]
+        if saved:
+            lines += ["", "Guardado en:"] + [str(p) for p in saved]
+        box = QMessageBox.information if r["printable"] else QMessageBox.warning
+        box(self, "Impresión 3D", chr(10).join(lines))
+
+    def _on_viewer_event(self, data: dict):
+        """Mensajes del visor: «Aplicar al modelo» del panel Mover."""
+        if data.get("ev") != "transform":
+            return
+        src = self._source_params()
+        if src is None:
+            return
+        params, files = src
+        params["matrix"] = [float(x) for x in data.get("matrix") or []]
+        self._submit("transform", params, files)
 
     def run_parts(self):
         src = self._source_params()
@@ -1630,6 +1759,18 @@ class MainWindow(QMainWindow):
             if info["open_blend"] and "blend" in saved and self._open_in_blender(saved["blend"]):
                 return
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(ue_dest if "ue5_script" in saved else dest)))
+            return
+        if job["id"] in self.pending_print:
+            dest = self.pending_print.pop(job["id"])
+            saved = []
+            for name in ("stl", "3mf"):
+                rel = job.get("outputs", {}).get(name)
+                if rel:
+                    try:
+                        saved.append(self.api.download(rel, dest / Path(rel).name))
+                    except Exception as exc:  # noqa: BLE001
+                        self.statusBar().showMessage(f"No se pudo guardar {name}: {exc}", 8000)
+            self._show_print_report(job, saved)
             return
         if job["id"] in self.pending_vrm and "vrm" in job.get("outputs", {}):
             dest = self.pending_vrm.pop(job["id"])

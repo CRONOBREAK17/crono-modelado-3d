@@ -1,0 +1,7 @@
+HDRIs de Poly Haven (https://polyhaven.com), licencia CC0 (dominio público), en 1k.
+playa = blouberg_sunrise_2
+desierto = quarry_01
+bosque = forest_slope
+interior = lebombo
+noche = dikhololo_night
+estudio = studio_small_03

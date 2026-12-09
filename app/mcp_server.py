@@ -272,16 +272,18 @@ async def generate_from_image(image_path: str, engine: str = "auto", texture: bo
 
 @tool()
 async def generate_from_text(prompt: str, engine: str = "auto", shape_engine: str = "auto",
-                             texture: bool = True, seed: int = 1234, wait_seconds: float = 120,
-                             ctx: Context | None = None) -> dict:
+                             texture: bool = True, seed: int = 1234, t_pose: bool = False,
+                             wait_seconds: float = 120, ctx: Context | None = None) -> dict:
     """Texto a 3D: crea una imagen de concepto desde la descripción y luego el modelo.
 
     prompt: en inglés da mejores resultados (ej. "a wooden treasure chest, game asset, white background").
     engine: "auto", "triposr" (todo en CPU con SD-Turbo). shape_engine: motor de la malla en GPU
-    ("auto", "hunyuan21", "hunyuan2mini", "sf3d"). """
+    ("auto", "hunyuan21", "hunyuan2mini", "sf3d").
+    t_pose: personaje de cuerpo entero en pose T (para riggear o hacer un avatar VTuber). """
     if not prompt.strip():
         raise ValueError("Escribe una descripción.")
-    params = {"prompt": prompt, "engine": engine, "shape_engine": shape_engine, "texture": texture, "seed": seed}
+    params = {"prompt": prompt, "engine": engine, "shape_engine": shape_engine, "texture": texture, "seed": seed,
+              "t_pose": t_pose}
     return await _submit("text_to_3d", params, [], _clamp_wait(wait_seconds), ctx)
 
 

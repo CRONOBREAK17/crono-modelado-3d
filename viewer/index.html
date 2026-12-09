@@ -50,6 +50,25 @@
   #expr button { background: rgba(255,255,255,.04); color: var(--text); border: 1px solid rgba(255,255,255,.14); border-radius: 9px; padding: 3px 8px; cursor: pointer; font: inherit; font-size: 11.5px; transition: all .18s; }
   #expr button:hover { border-color: var(--accent); }
   #expr button.on { background: linear-gradient(90deg, var(--accent), var(--accent2)); border-color: transparent; color: #fff; }
+  .panel { position: absolute; right: 10px; top: 50px; width: 262px; display: none; flex-direction: column; gap: 8px;
+    background: rgba(14,12,31,.86); backdrop-filter: blur(12px); border: 1px solid rgba(255,255,255,.1); border-radius: 12px; padding: 10px 12px; z-index: 4; }
+  .panel.on { display: flex; }
+  .panel .k { font-size: 9.5px; font-weight: 700; letter-spacing: 2px; color: var(--accent); }
+  .panel label { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: #b9b3e6; }
+  .panel input[type=range] { width: 118px; accent-color: var(--accent); }
+  .panel select, .panel input[type=number] { background: rgba(255,255,255,.06); color: var(--text); border: 1px solid rgba(255,255,255,.16); border-radius: 7px; padding: 3px 5px; font: inherit; }
+  .panel select { width: 130px; } .panel select option { background: #141126; }
+  .panel input[type=number] { width: 54px; min-width: 0; }
+  .panel .row3 { display: flex; gap: 4px; align-items: center; } .panel .row3 span { width: 46px; color: #b9b3e6; }
+  .panel button { background: rgba(255,255,255,.05); color: var(--text); border: 1px solid rgba(255,255,255,.16); border-radius: 8px; padding: 4px 8px; cursor: pointer; font: inherit; }
+  .panel button.on, .panel button.main { background: linear-gradient(90deg, var(--accent), var(--accent2)); border-color: transparent; color: #fff; }
+  .panel .btns { display: flex; gap: 5px; flex-wrap: wrap; }
+  .panel .note { color: #8b84bd; font-size: 11px; line-height: 1.35; }
+  #modes { position: absolute; left: 10px; top: 10px; display: none; gap: 5px; align-items: center;
+    background: rgba(14,12,31,.62); backdrop-filter: blur(10px); border: 1px solid rgba(255,255,255,.08); border-radius: 12px; padding: 5px 7px; }
+  #modes.on { display: flex; }
+  #modes button { background: rgba(255,255,255,.04); color: var(--text); border: 1px solid rgba(255,255,255,.14); border-radius: 9px; padding: 3px 9px; cursor: pointer; font: inherit; font-size: 11.5px; }
+  #modes button.on { background: linear-gradient(90deg, var(--accent), var(--accent2)); border-color: transparent; color: #fff; }
   @keyframes shimmer { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
 </style>
 <script type="importmap">
@@ -68,16 +87,38 @@
   <button id="bBones" data-tip="Muestra el esqueleto si el modelo está riggeado.">Huesos</button>
   <button id="bGrid" class="on" data-tip="Rejilla del suelo como referencia de escala.">Rejilla</button>
   <button id="bRot" data-tip="Gira el modelo solo, ideal para revisarlo o grabar una vista previa.">Girar</button>
+  <button id="bEnv" data-tip="Fondos HDRI (playa, desierto, bosque…), fuerza de la luz y rotación del entorno.">Entorno</button>
+  <button id="bMove" data-tip="Mueve, gira o escala el modelo con flechas o con números, y aplícalo al archivo.">Mover</button>
   <button id="bReset" data-tip="Vuelve a encuadrar la cámara sobre el modelo.">Centrar</button>
 </div>
 <div id="anim"><span class="k">ANIMACIÓN</span><span id="animClips"></span><button id="aPlay" title="Pausa o reanuda">❚❚</button></div>
 <div id="expr"><span class="k">EXPRESIONES</span><span id="exprBtns"></span><button id="eBlink" class="on" title="Parpadeo automático">Parpadeo</button></div>
+<div id="modes"><button data-m="tex" class="on" title="Con su textura">Textura</button><button data-m="clay" title="Gris, para ver la forma">Arcilla</button><button data-m="normal" title="Colores según la dirección de cada cara">Normales</button><button data-m="matcap" title="Material de estudio brillante">Matcap</button></div>
+<div id="envPanel" class="panel"><span class="k">ENTORNO</span>
+  <label>Fondo <select id="envSel"><option value="">Sala (neutro)</option><option value="playa">Playa</option><option value="desierto">Desierto</option><option value="bosque">Bosque</option><option value="interior">Interior</option><option value="noche">Noche</option><option value="estudio">Estudio</option></select></label>
+  <label>Ver fondo <input type="checkbox" id="envBg" checked></label>
+  <label>Fuerza <input type="range" id="envInt" min="0" max="3" step="0.05" value="1"></label>
+  <label>Rotación <input type="range" id="envRot" min="0" max="360" step="1" value="0"></label>
+  <label>Desenfoque <input type="range" id="envBlur" min="0" max="1" step="0.02" value="0"></label>
+  <label>Luz directa <input type="range" id="sunInt" min="0" max="4" step="0.05" value="1.2"></label>
+  <label>Autorrotación <input type="checkbox" id="envAuto"></label>
+</div>
+<div id="movePanel" class="panel"><span class="k">TRANSFORMAR</span>
+  <div class="btns"><button data-t="translate" class="on">Mover</button><button data-t="rotate">Rotar</button><button data-t="scale">Escalar</button></div>
+  <div class="row3"><span>Posición</span><input type="number" step="0.01" data-f="p0"><input type="number" step="0.01" data-f="p1"><input type="number" step="0.01" data-f="p2"></div>
+  <div class="row3"><span>Rotación</span><input type="number" step="1" data-f="r0"><input type="number" step="1" data-f="r1"><input type="number" step="1" data-f="r2"></div>
+  <div class="row3"><span>Escala</span><input type="number" step="0.01" data-f="s0"><input type="number" step="0.01" data-f="s1"><input type="number" step="0.01" data-f="s2"></div>
+  <div class="btns"><button id="xReset">Restablecer</button><button id="xFloor">Al suelo</button><button id="xApply" class="main">Aplicar al modelo</button></div>
+  <div class="note">Rotación en grados. «Aplicar» guarda el cambio en el archivo como una versión nueva (sirve para exportar).</div>
+</div>
 <div id="hud"></div>
 <script type="module">
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { TransformControls } from 'three/addons/controls/TransformControls.js';
+import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 
 const canvas = document.getElementById('c');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
@@ -86,7 +127,8 @@ renderer.toneMapping = THREE.ACESFilmicToneMapping;
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x07060f);
 const pmrem = new THREE.PMREMGenerator(renderer);
-scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+const roomEnv = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environment = roomEnv;
 const sun = new THREE.DirectionalLight(0xffffff, 1.2);
 sun.position.set(3, 5, 4);
 scene.add(sun);
@@ -102,14 +144,14 @@ window.setTheme = function (t) {
   const root = document.documentElement.style;
   root.setProperty('--bg', t.viewer_bg); root.setProperty('--text', t.text);
   root.setProperty('--accent', t.accent); root.setProperty('--accent2', t.accent2);
-  scene.background = new THREE.Color(t.viewer_bg);
+  if (!(envName && envBgEl.checked)) scene.background = new THREE.Color(t.viewer_bg);
   const old = grid;
   grid = new THREE.GridHelper(4, 20, new THREE.Color(t.grid1), new THREE.Color(t.grid2));
   grid.position.copy(old.position); grid.scale.copy(old.scale); grid.visible = old.visible;
   scene.remove(old); scene.add(grid);
 };
 
-let current = null, skeleton = null, wire = false, tex = true;
+let current = null, skeleton = null, wire = false, tex = true, viewMode = 'tex';
 
 // ------------------------------------------------------------ partículas
 // Todo el movimiento corre en la GPU (shader), así se ve fluido aunque haya miles.
@@ -252,6 +294,7 @@ function tickParticles() {
 }
 const originalMaps = new Map();
 const hud = document.getElementById('hud');
+let hudText = '';
 const loader = new GLTFLoader();
 
 function resize() {
@@ -275,10 +318,37 @@ function frame(obj) {
   grid.position.y = box.min.y;
 }
 
+const OVERRIDE = {};
+function matcapTex() {
+  const c = document.createElement('canvas'); c.width = c.height = 256;
+  const x = c.getContext('2d');
+  const g = x.createRadialGradient(96, 84, 10, 128, 128, 128);
+  g.addColorStop(0, '#ffffff'); g.addColorStop(0.25, '#d9dcf2'); g.addColorStop(0.65, '#6f6c95'); g.addColorStop(1, '#1d1a33');
+  x.fillStyle = g; x.fillRect(0, 0, 256, 256);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+function overrideMat(mode) {
+  if (!OVERRIDE[mode]) {
+    OVERRIDE[mode] = mode === 'clay' ? new THREE.MeshStandardMaterial({ color: 0xb8b4c8, roughness: 0.62, metalness: 0 })
+      : mode === 'normal' ? new THREE.MeshNormalMaterial()
+      : new THREE.MeshMatcapMaterial({ matcap: matcapTex() });
+  }
+  return OVERRIDE[mode];
+}
+function restoreMaterials(root) {
+  root.traverse(o => { if (o.isMesh && o.userData.origMat) { o.material = o.userData.origMat; delete o.userData.origMat; } });
+}
 function applyModes() {
   if (!current) return;
   current.traverse(o => {
     if (!o.isMesh) return;
+    if (viewMode !== 'tex') {
+      if (!o.userData.origMat) o.userData.origMat = o.material;
+      o.material = overrideMat(viewMode);
+      o.material.wireframe = wire;
+      return;
+    }
+    if (o.userData.origMat) { o.material = o.userData.origMat; delete o.userData.origMat; }
     for (const m of [].concat(o.material)) {
       m.wireframe = wire;
       if (!originalMaps.has(m)) originalMaps.set(m, m.map);
@@ -425,11 +495,119 @@ function tickExpressions(dt) {
 window.setExpression = n => { for (const k in exprTarget) exprTarget[k] = k === n ? 1 : 0; exprActive = n || null; };
 window.getExpressions = () => Object.keys(exprTarget);
 
+// ---------------------------------------------------------------- modos de vista
+document.querySelectorAll('#modes button').forEach(b => b.onclick = () => {
+  viewMode = b.dataset.m;
+  document.querySelectorAll('#modes button').forEach(x => x.classList.toggle('on', x === b));
+  applyModes();
+});
+
+// ---------------------------------------------------------------- entorno (HDRI)
+const hdrLoader = new HDRLoader();
+const envCache = {};
+let envName = '', envAuto = false;
+const envBgEl = document.getElementById('envBg');
+function themeBg() { return new THREE.Color(getComputedStyle(document.documentElement).getPropertyValue('--bg').trim() || '#07060f'); }
+function applyEnv(tex) {
+  scene.environment = tex || roomEnv;
+  scene.background = tex && envBgEl.checked ? tex : themeBg();
+}
+function setEnv(name) {
+  envName = name;
+  if (!name) { applyEnv(null); return; }
+  if (envCache[name]) { applyEnv(envCache[name]); return; }
+  hud.textContent = 'Cargando entorno…';
+  hdrLoader.load(`hdri/${name}.hdr`, t => {
+    t.mapping = THREE.EquirectangularReflectionMapping;
+    envCache[name] = t;
+    if (envName === name) applyEnv(t);
+    hud.textContent = hudText;
+  }, undefined, () => { hud.textContent = 'No se pudo cargar el entorno'; });
+}
+function setEnvRot(deg) {
+  const r = THREE.MathUtils.degToRad(deg);
+  scene.environmentRotation.y = r; scene.backgroundRotation.y = r;
+}
+document.getElementById('envSel').onchange = e => setEnv(e.target.value);
+envBgEl.onchange = () => setEnv(envName);
+document.getElementById('envInt').oninput = e => { scene.environmentIntensity = +e.target.value; scene.backgroundIntensity = +e.target.value; };
+document.getElementById('envRot').oninput = e => setEnvRot(+e.target.value);
+document.getElementById('envBlur').oninput = e => { scene.backgroundBlurriness = +e.target.value; };
+document.getElementById('sunInt').oninput = e => { sun.intensity = +e.target.value; };
+document.getElementById('envAuto').onchange = e => { envAuto = e.target.checked; };
+function tickEnv(dt) {
+  if (!envAuto) return;
+  const el = document.getElementById('envRot');
+  const v = (+el.value + dt * 12) % 360;
+  el.value = v; setEnvRot(v);
+}
+window.setEnvironment = setEnv;
+
+// ---------------------------------------------------------------- mover / rotar / escalar
+const gizmo = new TransformControls(camera, canvas);
+gizmo.addEventListener('dragging-changed', e => { controls.enabled = !e.value; });
+gizmo.addEventListener('objectChange', () => syncFields());
+const gizmoHelper = gizmo.getHelper();
+scene.add(gizmoHelper);
+let moveOn = false;
+const fields = [...document.querySelectorAll('#movePanel input[data-f]')];
+function attachGizmo() { if (current) { gizmo.attach(current); syncFields(); } }
+function detachGizmo() { gizmo.detach(); }
+function syncFields() {
+  if (!current) return;
+  const p = current.position, r = current.rotation, s = current.scale, D = THREE.MathUtils.radToDeg;
+  const vals = { p0: p.x, p1: p.y, p2: p.z, r0: D(r.x), r1: D(r.y), r2: D(r.z), s0: s.x, s1: s.y, s2: s.z };
+  for (const f of fields) if (document.activeElement !== f) f.value = (+vals[f.dataset.f]).toFixed(f.dataset.f[0] === 'r' ? 0 : 3);
+}
+fields.forEach(f => f.onchange = () => {
+  if (!current) return;
+  const v = parseFloat(f.value); if (!isFinite(v)) return;
+  const k = f.dataset.f, i = +k[1], ax = 'xyz'[i];
+  if (k[0] === 'p') current.position[ax] = v;
+  if (k[0] === 'r') current.rotation[ax] = THREE.MathUtils.degToRad(v);
+  if (k[0] === 's') current.scale[ax] = Math.max(1e-4, v);
+  syncFields();
+});
+document.querySelectorAll('#movePanel button[data-t]').forEach(b => b.onclick = () => {
+  gizmo.setMode(b.dataset.t);
+  document.querySelectorAll('#movePanel button[data-t]').forEach(x => x.classList.toggle('on', x === b));
+});
+document.getElementById('xReset').onclick = () => {
+  if (!current) return;
+  current.position.set(0, 0, 0); current.rotation.set(0, 0, 0); current.scale.set(1, 1, 1); syncFields();
+};
+document.getElementById('xFloor').onclick = () => {
+  if (!current) return;
+  const box = new THREE.Box3().setFromObject(current);
+  current.position.y -= box.min.y; syncFields();
+};
+document.getElementById('xApply').onclick = () => {
+  if (!current) return;
+  current.updateMatrix();
+  // La app escucha estos mensajes de la consola (ver app/viewer_host.py).
+  console.log('@crono ' + JSON.stringify({ ev: 'transform', matrix: current.matrix.elements }));
+  hud.textContent = 'Aplicando al modelo…';
+};
+window.getTransform = () => current ? (current.updateMatrix(), current.matrix.elements.slice()) : null;
+
+function panelToggle(btnId, panelId, onShow) {
+  const b = document.getElementById(btnId), p = document.getElementById(panelId);
+  b.onclick = () => {
+    const on = !p.classList.contains('on');
+    document.querySelectorAll('.panel').forEach(x => x.classList.remove('on'));
+    document.querySelectorAll('#bEnv, #bMove').forEach(x => x.classList.remove('on'));
+    p.classList.toggle('on', on); b.classList.toggle('on', on);
+    onShow && onShow(on);
+  };
+}
+panelToggle('bEnv', 'envPanel', on => { if (moveOn && on) { moveOn = false; detachGizmo(); } });
+panelToggle('bMove', 'movePanel', on => { moveOn = on; on ? attachGizmo() : detachGizmo(); });
+
 window.loadModel = function (url) {
   document.getElementById('empty').style.display = 'none';
   hud.textContent = 'Cargando…';
   loader.load(url, gltf => {
-    if (current) { scene.remove(current); disposeModel(current); }
+    if (current) { detachGizmo(); restoreMaterials(current); scene.remove(current); disposeModel(current); }
     setupAnimations(gltf);
     setupExpressions(gltf.scene);
     shrinkTextures(gltf.scene);
@@ -453,10 +631,13 @@ window.loadModel = function (url) {
     }
     applyModes();
     frame(current);
+    document.getElementById('modes').classList.add('on');
+    if (moveOn) attachGizmo();
     placeSwarm();
     reveal = performance.now();
     current.scale.setScalar(0.001);
-    hud.textContent = `${Math.round(tris).toLocaleString()} triángulos · ${verts.toLocaleString()} vértices` + (bones ? ` · ${bones} huesos` : '');
+    hudText = `${Math.round(tris).toLocaleString()} triángulos · ${verts.toLocaleString()} vértices` + (bones ? ` · ${bones} huesos` : '');
+    hud.textContent = hudText;
   }, undefined, err => { hud.textContent = 'Error al cargar: ' + err.message; });
 };
 
@@ -472,7 +653,7 @@ toggle('bRot', v => { controls.autoRotate = v; });
 document.getElementById('bReset').onclick = () => current && frame(current);
 
 resize();
-renderer.setAnimationLoop(() => { tickParticles(); if (mixer) mixer.update(frameDt); tickExpressions(frameDt); controls.update(); renderer.render(scene, camera); });
+renderer.setAnimationLoop(() => { tickParticles(); if (mixer) mixer.update(frameDt); tickExpressions(frameDt); tickEnv(frameDt); controls.update(); renderer.render(scene, camera); });
 
 const q = new URLSearchParams(location.search).get('model');
 if (q) window.loadModel(q);

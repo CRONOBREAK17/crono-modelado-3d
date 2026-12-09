@@ -204,10 +204,17 @@ def image_to_3d(ctx, params: dict) -> None:
 
 
 # --------------------------------------------------------------- texto→3D
+# Personaje listo para riggear: cuerpo completo, brazos estirados, de frente.
+T_POSE_PROMPT = (", full body character standing in a T-pose, arms stretched straight out to the sides, "
+                 "legs straight and slightly apart, facing the camera, symmetrical, hands open")
+
+
 def text_to_3d(ctx, params: dict) -> None:
     prompt = (params.get("prompt") or "").strip()
     if not prompt:
         raise ValueError("Escribe una descripción")
+    if params.get("t_pose"):
+        prompt += T_POSE_PROMPT
     engine = params.get("engine", "auto")
 
     cpu_engine = engine if engine == "triposr" else params.get("shape_engine", "auto")
@@ -343,7 +350,8 @@ def bake(ctx, params: dict) -> None:
             "target": params.get("target", "ue5"),
             "maps": params.get("maps") or ["basecolor", "normal", "ao", "roughness", "metallic"]}
     if not quads:
-        ctx.progress(0.05, f"Reduciendo a ~{target:,} triángulos y desplegando UV")
+        ctx.progress(0.05, "Desplegando UV en islas limpias (xatlas)" if params.get("_uv")
+                     else f"Reduciendo a ~{target:,} triángulos y desplegando UV")
         low_in = ctx.dir / "low_uv.glb"
         if _low_with_uv(high, target, low_in):
             args["low"] = str(low_in)
@@ -365,7 +373,8 @@ def bake(ctx, params: dict) -> None:
         op = ctx.dir / "textures" / f"T_ORM_{res // 1024}k.png"
         orm.save(op)
         ctx.add_output("tex_orm", op)
-    ctx.progress(1.0, f"Listo: low poly de {r.get('triangles', 0):,} triángulos con {len(r.get('maps') or {})} mapas "
+    what = "UV nuevas" if params.get("_uv") else "low poly"
+    ctx.progress(1.0, f"Listo: {what} de {r.get('triangles', 0):,} triángulos con {len(r.get('maps') or {})} mapas "
                       f"{res // 1024}K (horneado en {r.get('device')})")
 
 
@@ -749,6 +758,68 @@ def import_model(ctx, params: dict) -> None:
     ctx.progress(1.0, f"Importado {src.name}")
 
 
+# ------------------------------------------------------------- impresión 3D / UV / transformar
+def print3d(ctx, params: dict) -> None:
+    """Revisa si se puede imprimir y exporta STL / 3MF en milímetros (Z hacia arriba, apoyado en la cama).
+    height_mm: alto final. min_wall_mm: pared mínima de tu impresora (≈ diámetro de la boquilla).
+    repair: tapar huecos y orientar caras. formats: ["stl", "3mf"] (vacío = sólo revisar)."""
+    from . import print_check as P
+
+    mesh_path = resolve_input(ctx, params)
+    ctx.progress(0.05, "Cargando el modelo")
+    m = P.to_print_space(load_mesh(mesh_path), float(params.get("height_mm") or 100))
+    if params.get("repair"):
+        ctx.progress(0.15, "Reparando: uniendo vértices, orientando caras y tapando huecos")
+        m = P.repair(m)
+    ctx.progress(0.3, "Revisando huecos, paredes delgadas y voladizos")
+    rep = P.analyze(m, float(params.get("min_wall_mm") or 1.0))
+    name = "".join(ch for ch in str(params.get("name") or "modelo") if ch.isalnum() or ch in "-_") or "modelo"
+    formats = [f for f in (params.get("formats") or []) if f in ("stl", "3mf")]
+    if "stl" in formats:
+        ctx.progress(0.8, "Exportando STL")
+        p = ctx.dir / f"{name}.stl"
+        m.export(str(p), file_type="stl")
+        ctx.add_output("stl", p)
+    if "3mf" in formats:
+        ctx.progress(0.9, "Exportando 3MF")
+        ctx.add_output("3mf", P.export_3mf(m, ctx.dir / f"{name}.3mf", name))
+    ctx.job.params["_print"] = rep
+    ctx.progress(1.0, P.summary(rep) + (" · " + " ".join(rep["issues"]) if rep["issues"] else ""))
+
+
+def smart_uv(ctx, params: dict) -> None:
+    """Rehace las UV en islas limpias (xatlas o Smart UV de Blender) y hornea la textura a esas UV.
+    Mantiene la forma (no reduce). resolution: tamaño del mapa."""
+    src = resolve_input(ctx, params)
+    faces = len(load_mesh(src).faces)
+    maps = params.get("maps") or ["basecolor", "normal", "roughness", "metallic"]
+    bake(ctx, {**params, "target_faces": max(faces, 500), "quads": False, "maps": maps, "_uv": True})
+
+
+def transform_model(ctx, params: dict) -> None:
+    """Aplica al archivo la posición, rotación y escala que pusiste en el visor (matrix: 16 números,
+    por columnas, como three.js). Conserva texturas, esqueleto y shape keys."""
+    from .. import vrm
+
+    src = resolve_input(ctx, params)
+    mat = [float(x) for x in (params.get("matrix") or [])]
+    if len(mat) != 16:
+        raise ValueError("Falta la matriz de transformación (16 números)")
+    glb = src
+    if src.suffix.lower() != ".glb":
+        glb = save_glb(load_mesh(src), ctx.dir / "src.glb")
+    gltf, binc = vrm.read_glb(glb)
+    scene = gltf.get("scenes", [{}])[gltf.get("scene", 0)]
+    gltf["nodes"].append({"name": "CRONO_Transform", "matrix": mat, "children": list(scene.get("nodes", []))})
+    scene["nodes"] = [len(gltf["nodes"]) - 1]
+    out = ctx.dir / "model.glb"
+    vrm.write_glb(out, gltf, binc)
+    if (src.parent / "textures").is_dir():
+        shutil.copytree(src.parent / "textures", ctx.dir / "textures", dirs_exist_ok=True)
+    finish_mesh(ctx, out)
+    ctx.progress(1.0, "Listo: posición, rotación y escala aplicadas al modelo")
+
+
 RUNNERS = {
     "import": import_model,
     "image_to_3d": image_to_3d,
@@ -763,4 +834,7 @@ RUNNERS = {
     "rig": rig,
     "vtuber": vtuber,
     "export": export,
+    "print3d": print3d,
+    "uv": smart_uv,
+    "transform": transform_model,
 }

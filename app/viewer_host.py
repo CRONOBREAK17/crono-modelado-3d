@@ -8,7 +8,8 @@ en su propio proceso, incrustado en la ventana: si se cae, la app sigue abierta 
 Protocolo (una línea JSON por mensaje):
   app -> visor (stdin):  {"op": "url"|"html"|"js"|"bg"|"size"|"quit", "value": ...}
 La app pasa el identificador de su ventana (--parent <hwnd>) y el visor se mete dentro de ella.
-  visor -> app (stdout): {"ev": "hwnd", "id": int} | {"ev": "loaded", "ok": bool}
+  visor -> app (stdout): {"ev": "hwnd", "id": int} | {"ev": "loaded", "ok": bool} | {"ev": "page", "data": {...}}
+La página habla con la app escribiendo en la consola «@crono {json}» (p. ej. aplicar una transformación).
 """
 from __future__ import annotations
 
@@ -29,7 +30,7 @@ CHROMIUM_FLAGS = "--ignore-gpu-blocklist"
 # ------------------------------------------------------------------ proceso del visor
 def child_main() -> None:
     os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", CHROMIUM_FLAGS)
-    from PySide6.QtWebEngineCore import QWebEngineSettings
+    from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
     from PySide6.QtWebEngineWidgets import QWebEngineView
     from PySide6.QtWidgets import QApplication
 
@@ -38,10 +39,6 @@ def child_main() -> None:
     view = QWebEngineView()
     view.setWindowFlags(Qt.FramelessWindowHint)
     parent_id = int(sys.argv[sys.argv.index("--parent") + 1]) if "--parent" in sys.argv else 0
-    s = view.settings()
-    s.setAttribute(QWebEngineSettings.WebGLEnabled, True)
-    s.setAttribute(QWebEngineSettings.Accelerated2dCanvasEnabled, True)
-
     out = sys.stdout
 
     def send(msg: dict) -> None:
@@ -50,6 +47,19 @@ def child_main() -> None:
             out.flush()
         except (OSError, ValueError, AttributeError):
             os._exit(0)  # la app se cerró
+
+    class Page(QWebEnginePage):
+        def javaScriptConsoleMessage(self, level, message, line, source):  # noqa: N802
+            if message.startswith("@crono "):
+                try:
+                    send({"ev": "page", "data": json.loads(message[7:])})
+                except ValueError:
+                    pass
+
+    view.setPage(Page(view))
+    s = view.settings()  # después de setPage: los ajustes son de la página
+    s.setAttribute(QWebEngineSettings.WebGLEnabled, True)
+    s.setAttribute(QWebEngineSettings.Accelerated2dCanvasEnabled, True)
 
     class Inbox(QObject):
         msg = Signal(dict)
@@ -105,6 +115,7 @@ class RemoteViewer(QWidget):
 
     loadFinished = Signal(bool)
     crashed = Signal(int)
+    pageEvent = Signal(dict)  # mensajes de la página (console.log("@crono {...}"))
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -205,6 +216,8 @@ class RemoteViewer(QWidget):
                 self._embed(int(m["id"]))
             elif m.get("ev") == "loaded":
                 self.loadFinished.emit(bool(m.get("ok")))
+            elif m.get("ev") == "page" and isinstance(m.get("data"), dict):
+                self.pageEvent.emit(m["data"])
 
     def _embed(self, wid: int) -> None:
         self.child_hwnd = wid
