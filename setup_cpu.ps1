@@ -37,6 +37,9 @@ uv pip install --python $Py -r (Join-Path $Root "requirements-server.txt") omega
     transformers==4.44.2 "huggingface_hub<0.26" "rembg[cpu]" xatlas==0.0.9 moderngl==5.10.0 scikit-image `
     diffusers==0.31.0 accelerate "numpy<2"
 if ($LASTEXITCODE -ne 0) { Fail "No se pudieron instalar las dependencias." }
+# Animación desde video: MediaPipe sin sus dependencias (traería opencv-contrib, que choca con el headless).
+uv pip install --python $Py absl-py flatbuffers matplotlib opencv-python-headless
+uv pip install --python $Py --no-deps mediapipe==1.3.0
 
 Step "Prueba rápida"
 & $Py -c "import torch, omegaconf, einops, transformers, skimage, xatlas, diffusers, rembg, fastapi; print('ok torch', torch.__version__)"

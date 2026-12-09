@@ -148,6 +148,8 @@ foreach ($s in $sets) {
 Get-Wheels $P $W @("-c", $cons, "diffusers", "transformers", "accelerate", "rembg[gpu]", "onnxruntime-gpu",
                    "huggingface_hub", "pybind11", "ninja", "spandrel", "einops", "jaxtyping", "typeguard",
                    "peft", "omegaconf", "scikit-image")
+Get-Wheels $P $W @("-c", $cons, "absl-py", "flatbuffers", "matplotlib", "opencv-python-headless")
+Get-Wheels $P $W @("--no-deps", "mediapipe==1.3.0")
 Build-Sdists $P $W
 }
 

@@ -76,6 +76,8 @@ async def create_job(
         dest.write_bytes(await f.read())
         saved.append(dest)
         key = "image" if kind == "texture" and dest.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp") else "input"
+        if dest.suffix.lower() in (".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v", ".wmv"):
+            key = "video"
         p.setdefault(key, dest.name)
     # Varias vistas: "view_order" dice qué archivo es cada vista, en el orden en que se subieron.
     order = p.pop("view_order", None)

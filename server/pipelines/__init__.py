@@ -7,6 +7,7 @@ Parámetros comunes:
 """
 from __future__ import annotations
 
+import json
 import shutil
 from pathlib import Path
 
@@ -249,11 +250,34 @@ def text_to_3d(ctx, params: dict) -> None:
 
 # ---------------------------------------------------------------- textura
 def texture(ctx, params: dict) -> None:
+    """Pinta el modelo desde una imagen, o desde un texto (params["prompt"]) si no hay imagen."""
     mesh_path = resolve_input(ctx, params)
-    image = resolve_input(ctx, params, key="image", source_key="source_image")
+    gpu = use_gpu(params.get("engine", "auto"))
+    prompt = str(params.get("prompt") or "").strip()
+    from_text = bool(prompt and not params.get("image") and not params.get("source_image"))
+    if from_text:
+        from . import text_texture as TT
+
+        if not gpu:
+            from . import cpu_models as cm
+
+            if not cm.turbo_ready():
+                raise RuntimeError("Para texturizar con texto sin GPU descarga «SD-Turbo — texto a imagen en CPU» "
+                                   "en Requisitos.")
+        ctx.progress(0.05, "Dibujando el modelo de frente y pintándolo según tu texto")
+        image = TT.reference(mesh_path, prompt, ctx.dir / "ref_texto.png", gpu, seed=int(params.get("seed", 1234)),
+                             strength=float(params.get("strength") or 0.7), source=params.get("source"),
+                             side=str(params.get("side") or "auto"))
+        ctx.add_output("reference", image)
+    else:
+        image = resolve_input(ctx, params, key="image", source_key="source_image")
     out = ctx.dir / "textured.glb"
-    if not use_gpu(params.get("engine", "auto")):
-        ctx.progress(0.3, "Modo simulado: proyección frontal de la imagen")
+    if not gpu and from_text:
+        ctx.progress(0.8, "Sin GPU: pegando la imagen sobre el modelo desde el frente")
+        az = json.loads((ctx.dir / "vista.json").read_text(encoding="utf-8"))["az"]
+        save_glb(TT.project(load_mesh(mesh_path), image, az), out)
+    elif not gpu:
+        ctx.progress(0.3, "Sin GPU: proyección frontal de la imagen")
         save_glb(mock.fake_texture(load_mesh(mesh_path), image), out)
     else:
         from . import gpu_models as gm
@@ -902,6 +926,38 @@ def _drop_unused_images(gltf: dict, binc: bytearray) -> tuple[dict, bytearray]:
     return gltf, new_bin
 
 
+def mocap(ctx, params: dict) -> None:
+    """Animación desde video: params["video"] (archivo subido) + el modelo riggeado (humanoide de CRONO).
+    name: nombre del clip. mirror: video de webcam en espejo. max_seconds: cuánto video leer.
+    move_root: que el cuerpo se desplace (pasos, saltos). MediaPipe corre en CPU con o sin GPU."""
+    from . import motion_capture as MC
+
+    if not MC.ready():
+        raise RuntimeError("Falta «Animación desde video (MediaPipe Pose)» en Requisitos.")
+    if not blender_ops.available():
+        raise RuntimeError("La animación desde video usa Blender: instálalo en Requisitos.")
+    mesh_path = resolve_input(ctx, params)
+    video = resolve_input(ctx, params, key="video", source_key="source_video")
+    ctx.progress(0.02, "Leyendo el movimiento del video")
+    data = MC.extract(video, max_seconds=float(params.get("max_seconds") or 30),
+                      use_mirror=bool(params.get("mirror")), move_root=bool(params.get("move_root", True)),
+                      progress=lambda f, m: ctx.progress(0.02 + 0.6 * f, m))
+    frames = MC.save(data, ctx.dir / "movimiento.json")
+    ctx.add_output("motion", frames)
+    name = str(params.get("name") or "Video").strip()[:40] or "Video"
+    ctx.progress(0.65, f"Pasando {data['total']} cuadros al esqueleto (Blender)")
+    out, fbx = ctx.dir / "animated.glb", ctx.dir / "animated.fbx"
+    res = blender_ops.run("mocap.py", {"input": str(mesh_path), "output": str(out), "fbx_output": str(fbx),
+                                       "frames": str(frames), "clip": name, "target": params.get("target", "ue5")})
+    finish_mesh(ctx, out)
+    if fbx.exists():
+        ctx.add_output("fbx", fbx)
+    lost = data["total"] - data["found"]
+    miss = f" · en {lost} cuadros no se vio a la persona (se rellenaron)" if lost else ""
+    ctx.progress(1.0, f"Listo: clip «{res.get('clip', name)}» de {res.get('seconds', 0)} s "
+                      f"({data['total']} cuadros){miss}")
+
+
 def edit_model(ctx, params: dict) -> None:
     """Aplica al GLB lo que pintaste o esculpiste en el visor (params["edit"]: id de /edits).
 
@@ -999,4 +1055,5 @@ RUNNERS = {
     "uv": smart_uv,
     "transform": transform_model,
     "edit": edit_model,
+    "mocap": mocap,
 }

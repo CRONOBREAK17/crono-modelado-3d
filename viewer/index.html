@@ -951,6 +951,15 @@ $('edSave').onclick = async () => {
     hud.textContent = 'Guardando como versión nueva…';
   } catch (err) { hud.textContent = 'No se pudo guardar: ' + err.message; }
 };
+// Cámara de frente (az = 0) o girada en grados: la usan las pruebas y la captura de video.
+window.setView = (az = 0) => {
+  if (!current) return;
+  const box = new THREE.Box3().setFromObject(current), c = box.getCenter(new THREE.Vector3());
+  const r = Math.max(...box.getSize(new THREE.Vector3()).toArray()) || 1, k = THREE.MathUtils.degToRad(az);
+  controls.target.copy(c);
+  camera.position.set(c.x + Math.sin(k) * r * 2.4, c.y, c.z + Math.cos(k) * r * 2.4);
+  controls.update();
+};
 window.editStats = () => ({ undo: edUndo.length, tool: edTool, on: editOn });
 
 window.loadModel = function (url) {

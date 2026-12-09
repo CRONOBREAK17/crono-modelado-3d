@@ -200,6 +200,13 @@ CATALOG: list[Component] = [
         estimate_bytes=int(3.83e9), needed_for="Completar piezas", recommended=False,
     ),
     Component(
+        id="mocap", kind="url", name="Animación desde video (MediaPipe Pose)",
+        description="Lee el movimiento de una persona en un video y lo pasa al esqueleto (Apache 2.0). CPU.",
+        url="https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_heavy/float16/"
+            "latest/pose_landmarker_heavy.task",
+        dest="mocap/pose_landmarker_heavy.task", estimate_bytes=30_664_242, needed_for="Animación desde video",
+    ),
+    Component(
         id="blender", kind="blender", name="Blender 4.2 LTS (portable)",
         description="Se usa sin ventana para exportar FBX, retopología a quads y rig.",
         estimate_bytes=int(0.42 * GB), needed_for="FBX, Remesh quads, Rig",

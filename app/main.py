@@ -52,6 +52,7 @@ KIND_LABEL = {
     "uv": "Smart UV",
     "transform": "Transformar",
     "edit": "Editado",
+    "mocap": "Movimiento de video",
 }
 STATUS_KEY = {"queued": "muted", "running": "warn", "done": "ok", "error": "err"}
 # Cabecera de cada pestaña: (etiqueta pequeña, título, descripción).
@@ -69,6 +70,7 @@ TAB_INFO = {
               "Revisa huecos, paredes finas y voladizos, y exporta STL o 3MF en milímetros."),
 }
 IMAGE_FILTER = "Imágenes (*.png *.jpg *.jpeg *.webp)"
+VIDEO_FILTER = "Videos (*.mp4 *.mov *.avi *.mkv *.webm *.m4v *.wmv)"
 MESH_FILTER = "Modelos 3D (*.glb *.gltf *.obj *.fbx *.ply)"
 
 
@@ -771,9 +773,12 @@ class MainWindow(QMainWindow):
     def _tab_texture(self) -> QWidget:
         w = QWidget()
         f = QFormLayout(w)
-        f.addRow(QLabel("Usa el modelo actual y una imagen de referencia."))
+        f.addRow(QLabel("Usa el modelo actual y una imagen de referencia, o describe la textura con texto."))
         self.tex_pick = FilePicker("Imagen de referencia", IMAGE_FILTER, preview=True)
         f.addRow(self.tex_pick)
+        self.tex_prompt = QLineEdit()
+        self.tex_prompt.setPlaceholderText("Ej: armadura medieval oxidada · estilo caricatura · piel de dragón verde")
+        f.addRow("O con texto", self.tex_prompt)
         self.tex_engine = self._engine_combo([("Hunyuan3D paint", "auto"), ("Simulado (sin GPU)", "mock")])
         f.addRow("Motor", self.tex_engine)
         b = QPushButton("Texturizar modelo actual")
@@ -1155,6 +1160,34 @@ class MainWindow(QMainWindow):
         b.clicked.connect(self.run_rig)
         f.addRow(b)
 
+        mbox = QGroupBox("Animación desde video")
+        mf = QFormLayout(mbox)
+        mnote = QLabel("Graba a una persona de cuerpo entero (de frente, sin cortar pies ni manos) y el personaje "
+                       "copia el movimiento. Necesita un modelo ya riggeado como humanoide.")
+        mnote.setWordWrap(True)
+        mnote.setObjectName("muted")
+        mf.addRow(mnote)
+        self.mc_video = FilePicker("Video con la persona moviéndose", VIDEO_FILTER)
+        mf.addRow(self.mc_video)
+        self.mc_name = QLineEdit(str(self.settings.value("mc_name", "Video")))
+        mf.addRow("Nombre del clip", self.mc_name)
+        self.mc_seconds = QSpinBox()
+        self.mc_seconds.setRange(1, 120)
+        self.mc_seconds.setSuffix(" s")
+        self.mc_seconds.setValue(int(self.settings.value("mc_seconds", 15)))
+        mf.addRow("Duración máxima", self.mc_seconds)
+        self.mc_mirror = QCheckBox("Espejo (video de webcam o selfie)")
+        self.mc_mirror.setChecked(str(self.settings.value("mc_mirror", "false")) == "true")
+        mf.addRow(self.mc_mirror)
+        self.mc_root = QCheckBox("Mover todo el cuerpo (saltos, agacharse, pasos)")
+        self.mc_root.setChecked(str(self.settings.value("mc_root", "true")) == "true")
+        mf.addRow(self.mc_root)
+        mb = QPushButton("Animar desde video")
+        mb.setMinimumHeight(38)
+        mb.clicked.connect(self.run_mocap)
+        mf.addRow(mb)
+        f.addRow(mbox)
+
         vbox = QGroupBox("Avatar VTuber (.vrm)")
         vf = QFormLayout(vbox)
         vnote = QLabel("Para un personaje de cuerpo entero, de frente y con los brazos un poco separados. Crea el "
@@ -1189,6 +1222,25 @@ class MainWindow(QMainWindow):
         vf.addRow(vb)
         f.addRow(vbox)
         return w
+
+    def run_mocap(self):
+        src = self._source_params()
+        if src is None:
+            return
+        video = self.mc_video.path()
+        if not video:
+            QMessageBox.information(self, APP_NAME, "Elige el video con la persona moviéndose.")
+            return
+        name = self.mc_name.text().strip() or "Video"
+        s = self.settings
+        s.setValue("mc_name", name)
+        s.setValue("mc_seconds", self.mc_seconds.value())
+        s.setValue("mc_mirror", "true" if self.mc_mirror.isChecked() else "false")
+        s.setValue("mc_root", "true" if self.mc_root.isChecked() else "false")
+        params, files = src
+        params.update(name=name, max_seconds=self.mc_seconds.value(), mirror=self.mc_mirror.isChecked(),
+                      move_root=self.mc_root.isChecked(), target=self.rig_target.currentData())
+        self._submit("mocap", params, files + [video])
 
     def run_vtuber(self):
         src = self._source_params()
@@ -1380,12 +1432,17 @@ class MainWindow(QMainWindow):
         img = self.tex_pick.path()
         if src is None:
             return
-        if not img:
-            QMessageBox.information(self, APP_NAME, "Elige una imagen de referencia.")
+        prompt = self.tex_prompt.text().strip()
+        if not img and not prompt:
+            QMessageBox.information(self, APP_NAME, "Elige una imagen de referencia o escribe cómo quieres la textura.")
             return
         params, files = src
         params["engine"] = self.tex_engine.currentData()
-        self._submit("texture", params, files + [img])
+        if img:
+            files = files + [img]
+        else:
+            params["prompt"] = prompt
+        self._submit("texture", params, files)
 
     def run_remesh(self):
         src = self._source_params()

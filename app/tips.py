@@ -88,6 +88,26 @@ TIPS: dict[str, tuple[str, str, str, str]] = {
                 "(armas, capa) con nombre propio; sirve con ropa o armadura. Objeto: corta por los pliegues "
                 "(tapas, asas, ruedas).",
                 "Personaje usa dos modelos ligeros (descárgalos en Requisitos) y funciona en CPU o GPU."),
+    "mc_video": ("Animación desde video", "Lee el cuerpo de la persona en cada cuadro del video (MediaPipe) y "
+                 "mueve el esqueleto del personaje igual: brazos, piernas, torso, cabeza y saltos.",
+                 "Para bailes, gestos o acciones que no vienen en las animaciones de la lista. El modelo debe estar "
+                 "riggeado como humanoide (pestaña Rig).",
+                 "Persona de cuerpo entero, bien iluminada, cámara quieta y ropa que no tape las piernas. "
+                 "Funciona en CPU; tarda unos segundos por cada segundo de video."),
+    "mc_mirror": ("Espejo", "Cambia izquierda y derecha del video.",
+                  "Activa si grabaste con la webcam o el celular en modo selfie (la imagen sale volteada).",
+                  "Si el personaje levanta la mano contraria a la del video, cambia esta opción."),
+    "mc_root": ("Mover todo el cuerpo", "Además de girar los huesos, sube, baja y desplaza al personaje según "
+                "se mueve la cadera en el video.",
+                "Déjalo activado para saltos, sentadillas o pasos; desactívalo si quieres que se quede en su lugar.",
+                "El desplazamiento se calcula por la altura de la persona en el video: aléjate lo suficiente para "
+                "que se vea de pies a cabeza."),
+    "tex_prompt": ("Textura con texto", "Describe el material o el estilo y la IA pinta el modelo. Primero dibujo el "
+                   "modelo de frente en gris y la IA lo repinta sin cambiar su forma.",
+                   "Úsalo cuando no tienes imagen de referencia o quieres probar estilos rápido. Si eliges imagen, "
+                   "se usa la imagen.",
+                   "GPU: SDXL-Turbo + Hunyuan3D paint (todo el modelo). Sin GPU: SD-Turbo y se pega desde el frente "
+                   "(los lados y la espalda salen menos fieles)."),
     "pt_complete": ("Completar piezas", "La IA HoloPart reconstruye lo que no se veía de cada pieza (el torso bajo "
                     "el brazo, la pierna bajo la falda) y la deja cerrada.",
                     "Úsalo para imprimir piezas por separado o para quitar algo (casco, mochila) sin dejar huecos.",

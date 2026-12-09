@@ -331,3 +331,25 @@ def text_to_image(prompt: str, out_path: Path, seed: int = 1234) -> Path:
     img = pipe(prompt=full, num_inference_steps=1, guidance_scale=0.0, width=512, height=512, generator=g).images[0]
     img.save(out_path)
     return out_path
+
+
+def image_to_image(prompt: str, init, out_path: Path, strength: float = 0.75, seed: int = 1234) -> Path:
+    """SD-Turbo imagen a imagen en CPU (512 px, 2 pasos): repinta init según el texto."""
+    import torch
+    from diffusers import AutoPipelineForImage2Image  # type: ignore
+
+    _env()
+    _threads()
+    if "turbo_i2i" not in _CACHE:
+        _CACHE.clear()
+        pipe = AutoPipelineForImage2Image.from_pretrained(_local(TURBO_REPO, "model_index.json"),
+                                                          torch_dtype=torch.float32, variant="fp16")
+        pipe.set_progress_bar_config(disable=True)
+        _CACHE["turbo_i2i"] = pipe
+    pipe = _CACHE["turbo_i2i"]
+    g = torch.Generator("cpu").manual_seed(seed)
+    steps = max(2, int(round(1 / max(strength, 0.25))) + 1)
+    img = pipe(prompt=prompt, image=init.convert("RGB").resize((512, 512)), strength=strength,
+               num_inference_steps=steps, guidance_scale=0.0, generator=g).images[0]
+    img.save(out_path)
+    return out_path

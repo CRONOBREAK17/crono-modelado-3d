@@ -101,6 +101,9 @@ Step "Dependencias de los modelos"
 Install-Reqs (Join-Path $Vendor "Hunyuan3D-2\requirements.txt")
 Install-Reqs (Join-Path $Vendor "Hunyuan3D-2.1\requirements.txt")
 uv pip install --python $Py @UvArgs diffusers transformers accelerate "rembg[gpu]" onnxruntime-gpu huggingface_hub pybind11 ninja spandrel einops jaxtyping typeguard peft omegaconf scikit-image
+# Animación desde video: MediaPipe sin sus dependencias (traería opencv-contrib, que choca con el headless).
+uv pip install --python $Py @UvArgs absl-py flatbuffers matplotlib opencv-python-headless
+uv pip install --python $Py @UvArgs --no-deps mediapipe==1.3.0
 uv pip install --python $Py @UvArgs -e (Join-Path $Vendor "Hunyuan3D-2")
 
 # ------------------------------------------------- extensiones CUDA (C++)

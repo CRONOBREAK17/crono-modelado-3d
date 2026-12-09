@@ -12,6 +12,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import numpy as np
+
 from .. import config, profiles
 from ..gpu import free_vram
 
@@ -221,4 +223,24 @@ def text_to_image(prompt: str, out_path: Path, seed: int = 1234) -> Path:
         width=768, height=768, generator=generator,
     ).images[0]
     image.save(out_path)
+    return out_path
+
+
+def image_to_image(prompt: str, init, out_path: Path, strength: float = 0.75, seed: int = 1234) -> Path:
+    """SDXL-Turbo imagen a imagen: repinta init según el texto sin perder la silueta."""
+    import torch  # type: ignore
+
+    def load():
+        from diffusers import AutoPipelineForImage2Image  # type: ignore
+
+        pipe = AutoPipelineForImage2Image.from_pretrained(
+            config.local_model("stabilityai/sdxl-turbo"), torch_dtype=torch.float16, variant="fp16")
+        return pipe.to("cuda")
+
+    pipe = _get("sdxl_turbo_i2i", load)
+    steps = max(2, int(np.ceil(1 / max(strength, 0.25))) + 2)
+    g = torch.Generator(device="cuda").manual_seed(seed)
+    img = pipe(prompt=prompt, image=init.convert("RGB").resize((768, 768)), strength=strength,
+               num_inference_steps=steps, guidance_scale=0.0, generator=g).images[0]
+    img.save(out_path)
     return out_path
