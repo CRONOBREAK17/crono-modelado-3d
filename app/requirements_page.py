@@ -385,6 +385,9 @@ class RequirementsPage(QWidget):
                 "Los entornos de IA (.venv) y Blender se quedan junto a la app.")
         if fixed:
             hint = "Fijada con la variable de entorno CRONO3D_MODELS (quítala para cambiarla desde aquí). " + hint
+        problem = comps.models_dir_problem()
+        if problem:
+            hint = "⚠ " + problem
         self.models_hint.setText(hint)
 
     def set_health(self, h: dict) -> None:

@@ -75,9 +75,9 @@ class Component:
     def installed(self) -> bool:
         if self.kind == "hf":
             marker = self.hf_dir() / f".crono3d_{self.id}.json"
-            return marker.exists()
+            return path_ok(marker)
         if self.kind == "url":
-            return (MODELS_DIR / self.dest).exists()
+            return path_ok(MODELS_DIR / self.dest)
         if self.kind == "blender":
             return find_portable_blender() is not None or system_blender() is not None
         if self.kind == "env":
@@ -315,11 +315,34 @@ def _ram_gb() -> float:
     return st.ullTotalPhys / GB
 
 
+def path_ok(p: Path) -> bool:
+    """exists() que no truena si el disco no está o Windows niega el acceso (memoria USB quitada)."""
+    try:
+        return Path(p).exists()
+    except OSError:
+        return False
+
+
+def models_dir_problem() -> str:
+    """Texto del problema si la carpeta de modelos no se puede usar; vacío si está bien."""
+    try:
+        MODELS_DIR.exists()
+        shutil.disk_usage(MODELS_DIR.anchor or MODELS_DIR)
+    except OSError:
+        return (f"No puedo abrir {MODELS_DIR}. ¿Está conectada la memoria o el disco? "
+                "Conéctalo y reinicia la app, o elige otra carpeta.")
+    return ""
+
+
 def free_disk_bytes(path: Path | None = None) -> int:
+    """Espacio libre; 0 si el disco no está o no se puede leer."""
     p = Path(path or MODELS_DIR)
-    while not p.exists() and p.parent != p:
-        p = p.parent
-    return shutil.disk_usage(p).free
+    try:
+        while not p.exists() and p.parent != p:
+            p = p.parent
+        return shutil.disk_usage(p).free
+    except OSError:
+        return 0
 
 
 def folder_size(path: Path) -> int:
