@@ -3,7 +3,7 @@
 .venv_cpu/
 .venv_unirig/
 /vendor/
-models/
+/models/
 tools/
 
 # Compilación

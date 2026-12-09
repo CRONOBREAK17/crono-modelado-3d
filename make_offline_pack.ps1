@@ -51,7 +51,7 @@ try {
 Step "Copiando la app"
 # robocopy sigue las uniones (tools\ con Blender). Se dejan fuera entornos, datos y modelos.
 robocopy $Root $App /E /NFL /NDL /NJH /NJS /NP /R:1 /W:1 `
-    /XD .venv .venv_cpu .venv_unirig data models dist build offline .git __pycache__ .pytest_cache $(if ($NoBlender) { "tools" }) `
+    /XD .venv .venv_cpu .venv_unirig "$Rootdata" "$Rootmodels" dist build offline .git __pycache__ .pytest_cache $(if ($NoBlender) { "tools" }) `
     /XF *.pyc | Out-Null
 if ($LASTEXITCODE -ge 8) { Fail "No se pudo copiar la app (robocopy $LASTEXITCODE)." }
 $global:LASTEXITCODE = 0
