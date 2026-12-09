@@ -199,6 +199,26 @@ class RequirementsPage(QWidget):
         pl.addLayout(opts)
         lay.addWidget(pk)
 
+        # ---- Instalar en el disco de esta PC (sin la USB)
+        sec5 = QLabel("Instalar en esta PC")
+        sec5.setObjectName("section")
+        lay.addWidget(sec5)
+        lc = QFrame()
+        lc.setObjectName("card")
+        ll = QHBoxLayout(lc)
+        ll.setContentsMargins(16, 12, 16, 12)
+        linfo = QLabel("Copia la app al disco de esta PC para abrirla sin la USB: incluye Blender, el motor de IA "
+                       "ya instalado y tu configuración, pero <b>no los modelos de IA</b> (ni el historial). La "
+                       "copia los sigue buscando en la carpeta de modelos de arriba; puedes cambiarla después. "
+                       "No usa internet y crea un acceso directo en el Escritorio.")
+        linfo.setObjectName("muted")
+        linfo.setWordWrap(True)
+        ll.addWidget(linfo, 1)
+        self.btn_local = QPushButton("🖥️  Instalar en esta PC (sin modelos)…")
+        self.btn_local.clicked.connect(self.install_local)
+        ll.addWidget(self.btn_local)
+        lay.addWidget(lc)
+
         # ---- Componentes
         sec2 = QLabel("Componentes para descargar")
         sec2.setObjectName("section")
@@ -582,6 +602,39 @@ class RequirementsPage(QWidget):
                "desde ahí. Lleva las dos carpetas juntas, una al lado de la otra.\n\n" if in_place and models else "")
             + "Sigue el avance en ⬇︎ Descargas. "
             "Si se corta, vuelve a pulsar el botón con la misma carpeta: retoma lo que falta.")
+
+    def install_local(self):
+        t = self.mgr.tasks.get("install_local")
+        if t and t.active:
+            self.open_downloads.emit()
+            return
+        start = Path("C:/") if Path("C:/").exists() else Path.home()
+        dest = QFileDialog.getExistingDirectory(self, "Elige en qué disco o carpeta de esta PC instalar", str(start))
+        if not dest:
+            return
+        app_dir = (Path(dest) / "CRONO MODELADO 3D").resolve()
+        root = paths.ROOT.resolve()
+        if app_dir == root or root in app_dir.parents:
+            QMessageBox.warning(self, "Instalar en esta PC", f"La app ya está en:\n{root}\n\nElige otra carpeta.")
+            return
+        if app_dir.drive.lower() == root.drive.lower():
+            if QMessageBox.question(
+                    self, "Instalar en esta PC",
+                    f"La app ya corre desde el disco {root.drive}. ¿Copiarla igualmente a\n{app_dir}?") != QMessageBox.Yes:
+                return
+        comp = comps.Component(
+            id="install_local", name="Instalar en esta PC (sin modelos)",
+            description=f"Se copia a {app_dir}", kind="env", estimate_bytes=0,
+            needed_for="Usar la app sin la USB", recommended=False, script="install_local.ps1",
+            script_args=["-Dest", str(app_dir), "-ModelsDir", str(paths.MODELS_DIR)])
+        self.mgr.enqueue(comp)
+        self.open_downloads.emit()
+        QMessageBox.information(
+            self, "Instalar en esta PC",
+            f"Copiando la app a:\n{app_dir}\n\nSigue el avance en ⬇︎ Descargas. Al terminar ábrela con el acceso "
+            "directo «CRONO MODELADO 3D» del Escritorio.\n\nLos modelos de IA se siguen leyendo de:\n"
+            f"{paths.MODELS_DIR}\nSi están en la USB, conéctala para generar con IA, o cópialos al disco y "
+            "cambia la carpeta de modelos en Requisitos.")
 
     def download_selected(self):
         self.settings.setValue("hf_token", self.token.text().strip())
