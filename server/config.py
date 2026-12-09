@@ -26,7 +26,8 @@ def _load_settings() -> dict:
 
 SETTINGS = _load_settings()
 # Orden: variable de entorno > carpeta elegida en Requisitos > <app>/models
-MODELS_DIR = Path(os.environ.get("CRONO3D_MODELS") or SETTINGS.get("models_dir") or ROOT / "models")
+# Una ruta relativa (p. ej. "..\Models" en un paquete USB) se toma desde la carpeta de la app.
+MODELS_DIR = (ROOT / (os.environ.get("CRONO3D_MODELS") or SETTINGS.get("models_dir") or "models")).resolve()
 
 # "auto" = usa GPU si hay CUDA, si no cae a modo simulado.
 # "mock" = fuerza modo simulado (sirve para probar UI sin GPU).

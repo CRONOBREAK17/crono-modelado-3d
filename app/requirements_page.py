@@ -495,9 +495,11 @@ class RequirementsPage(QWidget):
         # El motor sin GPU (CPU) no se empaqueta: la PC de destino usa el motor CUDA.
         return [c for c in comps.CATALOG if self.boxes[c.id].isChecked() and c.id != "cpu"]
 
-    def _pack_bytes(self, sel: list[comps.Component]) -> int:
+    def _pack_bytes(self, sel: list[comps.Component], models_in_place: bool = False) -> int:
         need = 1024 ** 3  # app + Python portátil + código de los modelos
         for c in sel:
+            if models_in_place and c.in_models_dir:
+                continue
             if c.id == "env":
                 need += 6 * 1024 ** 3  # librerías del motor (las de la tabla son lo instalado, no los .whl)
             elif c.id == "unirig":
@@ -523,7 +525,13 @@ class RequirementsPage(QWidget):
             return
         dest_p = Path(dest)
         sel = self._pack_selection()
-        need = self._pack_bytes(sel)
+        # Si los modelos ya están en la misma memoria (p. ej. E:\Models y el paquete en E:\), no se duplican:
+        # el paquete apunta a esa carpeta con una ruta relativa.
+        app_dir = (dest_p / "CRONO MODELADO 3D").resolve()
+        mdir = paths.MODELS_DIR.resolve()
+        in_place = (mdir.drive.lower() == app_dir.drive.lower() and mdir.drive != ""
+                    and app_dir not in mdir.parents and mdir != app_dir / "models")
+        need = self._pack_bytes(sel, in_place)
         free = comps.free_disk_bytes(dest_p)
         if free and free < need:
             if QMessageBox.question(
@@ -555,6 +563,8 @@ class RequirementsPage(QWidget):
             rels = sorted({str(c.location().relative_to(paths.MODELS_DIR)) for c in models})
             lst.write_text("\n".join(rels) + "\n", encoding="utf-8")
             args += ["-ModelList", str(lst), "-ModelsDir", str(paths.MODELS_DIR)]
+            if in_place:
+                args.append("-ModelsInPlace")
         comp = comps.Component(
             id="offline_pack", name="Paquete sin internet (USB)",
             description=f"Se crea en {dest_p / 'CRONO MODELADO 3D'}", kind="env", estimate_bytes=need,
@@ -564,7 +574,10 @@ class RequirementsPage(QWidget):
         self.open_downloads.emit()
         QMessageBox.information(
             self, "Paquete sin internet",
-            f"Creando el paquete en:\n{dest_p / 'CRONO MODELADO 3D'}\n\nSigue el avance en ⬇︎ Descargas. "
+            f"Creando el paquete en:\n{dest_p / 'CRONO MODELADO 3D'}\n\n"
+            + (f"Los modelos ya están en esta memoria ({paths.MODELS_DIR}): no se copian, el paquete los usa "
+               "desde ahí. Lleva las dos carpetas juntas, una al lado de la otra.\n\n" if in_place and models else "")
+            + "Sigue el avance en ⬇︎ Descargas. "
             "Si se corta, vuelve a pulsar el botón con la misma carpeta: retoma lo que falta.")
 
     def download_selected(self):

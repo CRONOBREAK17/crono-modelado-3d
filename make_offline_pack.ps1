@@ -22,7 +22,8 @@ param(
     [switch]$NoGpu,        # sin librerías del motor de IA CUDA
     [switch]$NoBlender,    # sin Blender (tools\)
     [string]$ModelList,    # archivo con rutas (relativas a -ModelsDir) de los modelos a copiar
-    [string]$ModelsDir
+    [string]$ModelsDir,
+    [switch]$ModelsInPlace # los modelos ya están en la misma memoria: no copiarlos, apuntar a ellos
 )
 $ErrorActionPreference = "Stop"
 $Root = $PSScriptRoot
@@ -204,6 +205,25 @@ Después abre CRONO MODELADO 3D -> Requisitos -> instala «Motor de IA».
 }
 
 $M = if ($ModelsDir) { $ModelsDir } elseif ($env:CRONO3D_MODELS) { $env:CRONO3D_MODELS } else { Join-Path $Root "models" }
+if ($ModelsInPlace -and ($ModelList -or $Models)) {
+    Step "Usando los modelos que ya están en esta memoria"
+    $full = [IO.Path]::GetFullPath($M).TrimEnd('\') + '\'
+    $from = [IO.Path]::GetFullPath($App).TrimEnd('\') + '\'
+    $rel = [Uri]::UnescapeDataString(([Uri]$from).MakeRelativeUri([Uri]$full).ToString()).Replace('/', '\').TrimEnd('\')
+    if ($ModelList) {
+        foreach ($r in (Get-Content $ModelList | Where-Object { $_.Trim() })) {
+            if (-not (Test-Path (Join-Path $M $r))) { Fail "Falta el modelo $(Join-Path $M $r)" }
+        }
+    }
+    $sf = Join-Path $App "data\settings.json"
+    New-Item -ItemType Directory -Force (Split-Path $sf) | Out-Null
+    $cfg = @{}
+    if (Test-Path $sf) { (Get-Content $sf -Raw | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $cfg[$_.Name] = $_.Value } }
+    $cfg["models_dir"] = $rel
+    $cfg | ConvertTo-Json | Set-Content -Encoding utf8 $sf
+    Write-Host "Modelos: $M (la app los busca en $rel). Lleva las dos carpetas juntas."
+    $ModelList = $null; $Models = $false
+}
 if ($ModelList) {
     Step "Copiando los modelos elegidos"
     foreach ($rel in (Get-Content $ModelList | Where-Object { $_.Trim() })) {

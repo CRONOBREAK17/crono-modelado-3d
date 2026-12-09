@@ -36,8 +36,9 @@ def save_setting(key: str, value) -> None:
 # Carpeta de los modelos de IA: variable de entorno > la elegida en Requisitos > <app>\models.
 # Se exporta para que el servidor, los instaladores y el MCP usen la misma.
 MODELS_FROM_ENV = bool(os.environ.get("CRONO3D_MODELS")) and not os.environ.get("CRONO3D_MODELS_AUTO")
-MODELS_DIR = Path(os.environ.get("CRONO3D_MODELS") if MODELS_FROM_ENV
-                  else load_settings().get("models_dir") or DEFAULT_MODELS_DIR)
+# Una ruta relativa (p. ej. "..\Models" en un paquete USB) se toma desde la carpeta de la app.
+MODELS_DIR = (ROOT / (os.environ.get("CRONO3D_MODELS") if MODELS_FROM_ENV
+                      else load_settings().get("models_dir") or DEFAULT_MODELS_DIR)).resolve()
 os.environ["CRONO3D_MODELS"] = str(MODELS_DIR)
 if not MODELS_FROM_ENV:
     os.environ["CRONO3D_MODELS_AUTO"] = "1"  # puesta por la app: se recalcula al reiniciar
