@@ -307,10 +307,10 @@ class Check:
     link_label: str = "Descargar"
 
 
-def _run(cmd: list[str]) -> str:
+def _run(cmd: list[str], timeout: float = 10) -> str:
     try:
         flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=10,
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
                               creationflags=flags).stdout.strip()
     except Exception:
         return ""
@@ -381,6 +381,81 @@ def find_nvcc() -> str | None:
     return str(hits[-1]) if hits else None
 
 
+# CUDA que instala la app: acepta el compilador de Visual Studio 2022 actual (MSVC 14.4x).
+# CUDA 12.4 sólo acepta hasta MSVC 14.39 y las Build Tools 2022 de hoy traen 14.44.
+CUDA_VERSION = "12.6"
+CUDA_URL = "https://developer.nvidia.com/cuda-12-6-3-download-archive"
+
+
+def cuda_version(nvcc: str) -> str:
+    ver = re.search(r"release ([\d.]+)", _run([nvcc, "--version"]))
+    return ver.group(1) if ver else ""
+
+
+def cuda_max_msvc(cuda_ver: str) -> int:
+    """Último MSVC 14.xx que acepta esta versión de CUDA (su host_config.h rechaza los más nuevos)."""
+    try:
+        major, minor = (int(x) for x in cuda_ver.split(".")[:2])
+    except ValueError:
+        return 49
+    return 39 if (major, minor) <= (12, 4) else 49
+
+
+def vs_install_path() -> str:
+    vswhere = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / \
+        "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
+    if not vswhere.exists():
+        return ""
+    return _run([str(vswhere), "-latest", "-products", "*", "-requires",
+                 "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property", "installationPath"])
+
+
+def msvc_toolsets(vs_path: str) -> list[str]:
+    """Versiones de MSVC instaladas en ese Visual Studio (p. ej. ['14.44.35207', '14.51.36231'])."""
+    base = Path(vs_path) / "VC" / "Tools" / "MSVC" if vs_path else None
+    if not base or not base.is_dir():
+        return []
+    vers = [d.name for d in base.iterdir() if d.is_dir() and re.fullmatch(r"14\.\d+\.\d+", d.name)]
+    return sorted(vers, key=lambda v: tuple(int(x) for x in v.split(".")))
+
+
+def compatible_toolset(cuda_ver: str, toolsets: list[str]) -> str | None:
+    """El MSVC más nuevo que esta CUDA acepta, o None."""
+    top = cuda_max_msvc(cuda_ver)
+    ok = [t for t in toolsets if int(t.split(".")[1]) <= top]
+    return ok[-1] if ok else None
+
+
+@dataclass
+class CudaReport:
+    nvcc: str | None
+    version: str
+    vs_path: str
+    toolsets: list[str]
+    toolset: str | None  # el MSVC con el que se compilará
+
+    @property
+    def ready(self) -> bool:
+        return bool(self.nvcc and self.version and self.toolset)
+
+
+def cuda_report() -> CudaReport:
+    nvcc = find_nvcc()
+    ver = cuda_version(nvcc) if nvcc else ""
+    vs = vs_install_path()
+    tools = msvc_toolsets(vs)
+    return CudaReport(nvcc, ver, vs, tools, compatible_toolset(ver, tools) if ver else None)
+
+
+def torch_report() -> str:
+    """PyTorch del motor de IA: 'versión cuda disponible nombre_gpu' (tarda unos segundos)."""
+    if not VENV_PY.exists():
+        return ""
+    return _run([str(VENV_PY), "-c",
+                 "import torch;print(torch.__version__, torch.version.cuda or '-', torch.cuda.is_available(), "
+                 "torch.cuda.get_device_name(0) if torch.cuda.is_available() else '')"], timeout=90)
+
+
 def system_checks() -> list[Check]:
     checks: list[Check] = []
 
@@ -400,16 +475,18 @@ def system_checks() -> list[Check]:
                             "No se detectó GPU NVIDIA. La app funcionará sólo en modo simulado.",
                             "https://www.nvidia.com/es-la/drivers/", "Drivers"))
 
-    nvcc = find_nvcc()
-    if nvcc:
-        ver = re.search(r"release ([\d.]+)", _run([nvcc, "--version"]))
-        v = ver.group(1) if ver else "?"
-        checks.append(Check("CUDA Toolkit", "ok" if v.startswith("12.4") else "warn",
-                            f"CUDA {v}" + ("" if v.startswith("12.4") else " (recomendado 12.4)"),
-                            "https://developer.nvidia.com/cuda-12-4-0-download-archive"))
+    cu = cuda_report()
+    if not cu.nvcc:
+        checks.append(Check("CUDA Toolkit", "fail",
+                            f"Falta CUDA {CUDA_VERSION} (para compilar las texturas). Pulsa «Verificar CUDA».",
+                            CUDA_URL))
+    elif cu.toolset:
+        checks.append(Check("CUDA Toolkit", "ok", f"CUDA {cu.version} · compila con MSVC {cu.toolset}", CUDA_URL))
     else:
-        checks.append(Check("CUDA Toolkit", "fail", "Falta CUDA 12.4 (para compilar las texturas).",
-                            "https://developer.nvidia.com/cuda-12-4-0-download-archive"))
+        why = (f"ninguna versión de MSVC instalada ({', '.join(cu.toolsets)}) sirve: CUDA {cu.version} acepta "
+               f"hasta la 14.{cuda_max_msvc(cu.version)}") if cu.toolsets else "falta Visual Studio C++"
+        checks.append(Check("CUDA Toolkit", "warn",
+                            f"CUDA {cu.version or '?'}, pero {why}. Pulsa «Verificar CUDA».", CUDA_URL))
 
     vswhere = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / \
         "Microsoft Visual Studio" / "Installer" / "vswhere.exe"

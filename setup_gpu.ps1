@@ -2,7 +2,8 @@
 #
 # Requisitos previos (instálalos a mano antes):
 #   1. Driver NVIDIA reciente.
-#   2. CUDA Toolkit 12.4  -> https://developer.nvidia.com/cuda-12-4-0-download-archive
+#   2. CUDA Toolkit 12.6  -> https://developer.nvidia.com/cuda-12-6-3-download-archive
+#      (la 12.4 no acepta el compilador MSVC 14.4x de las Build Tools 2022 actuales)
 #   3. Visual Studio 2022 Build Tools con "Desarrollo de escritorio con C++".
 #   4. Git y Blender 4.2 o superior.
 #
@@ -38,13 +39,37 @@ Step "Verificando requisitos"
 if (-not (Get-Command nvidia-smi -ErrorAction SilentlyContinue)) { Fail "No encuentro nvidia-smi. Instala el driver NVIDIA." }
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader
 if (-not $Offline -and -not (Get-Command git -ErrorAction SilentlyContinue)) { Fail "Falta Git: https://git-scm.com/download/win" }
-$nvcc = Get-Command nvcc -ErrorAction SilentlyContinue
-if (-not $nvcc) { Fail "Falta CUDA Toolkit (nvcc). Instala CUDA 12.4 y reabre PowerShell." }
-& nvcc --version | Select-String "release"
+# nvcc: del PATH, de CUDA_PATH o de la carpeta por defecto (recién instalado puede no estar aún en el PATH).
+$nvccExe = (Get-Command nvcc -ErrorAction SilentlyContinue).Source
+if (-not $nvccExe -and $env:CUDA_PATH -and (Test-Path "$env:CUDA_PATH\bin\nvcc.exe")) { $nvccExe = "$env:CUDA_PATH\bin\nvcc.exe" }
+if (-not $nvccExe) {
+    $nvccExe = Get-ChildItem "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v*\bin\nvcc.exe" -ErrorAction SilentlyContinue |
+        Sort-Object { [version]($_.Directory.Parent.Name.TrimStart("v")) } | Select-Object -Last 1 -ExpandProperty FullName
+}
+if (-not $nvccExe) { Fail "Falta CUDA Toolkit (nvcc). En Requisitos pulsa «Verificar CUDA» o «Instalar lo básico» (instala CUDA 12.6)." }
+$cudaHome = Split-Path (Split-Path $nvccExe)
+$env:CUDA_PATH = $cudaHome; $env:CUDA_HOME = $cudaHome
+$env:Path = "$cudaHome\bin;$env:Path"
+$cudaVer = [regex]::Match((& $nvccExe --version | Out-String), "release ([\d.]+)").Groups[1].Value
+Write-Host "CUDA $cudaVer en $cudaHome"
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 $vsPath = if (Test-Path $vswhere) { & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath } else { $null }
 if (-not $vsPath) { Fail "Faltan las herramientas C++ de Visual Studio (Build Tools 2022, 'Desarrollo de escritorio con C++')." }
 $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
+# CUDA rechaza los MSVC más nuevos que conoce (12.4: hasta 14.39; 12.5-12.9: hasta 14.4x). Si Visual
+# Studio trae varios, se compila con el más nuevo que esta CUDA acepta (-vcvars_ver).
+$maxMinor = if ($cudaVer -and [version]$cudaVer -le [version]"12.4") { 39 } else { 49 }
+$tools = @(Get-ChildItem (Join-Path $vsPath "VC\Tools\MSVC") -Directory -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -match '^14\.\d+\.\d+$' } | Sort-Object { [version]$_.Name })
+$fit = $tools | Where-Object { [int]($_.Name.Split(".")[1]) -le $maxMinor } | Select-Object -Last 1
+$vcvarsArgs = ""
+if ($fit) {
+    $vcvarsArgs = "-vcvars_ver=" + ($fit.Name.Split(".")[0..1] -join ".")
+    Write-Host "Compilador MSVC $($fit.Name) (compatible con CUDA $cudaVer)"
+} else {
+    Write-Host "AVISO: ningún MSVC instalado ($(($tools | ForEach-Object Name) -join ', ')) es compatible con CUDA $cudaVer; se intenta con -allow-unsupported-compiler." -ForegroundColor Yellow
+    $env:NVCC_APPEND_FLAGS = "-allow-unsupported-compiler"
+}
 Write-Host "Visual Studio C++: $vsPath"
 $blender = Get-ChildItem "C:\Program Files\Blender Foundation\Blender*\blender.exe" -ErrorAction SilentlyContinue | Select-Object -Last 1
 if ($blender) { Write-Host "Blender: $($blender.FullName)" } else { Write-Host "AVISO: Blender no encontrado; FBX, quads y rig no funcionarán hasta instalarlo." -ForegroundColor Yellow }
@@ -112,18 +137,18 @@ uv pip install --python $Py @UvArgs -e (Join-Path $Vendor "Hunyuan3D-2")
 # ------------------------------------------------- extensiones CUDA (C++)
 Step "Compilando rasterizador y renderer de texturas (tarda varios minutos)"
 $tex = Join-Path $Vendor "Hunyuan3D-2\hy3dgen\texgen"
-$cmd = "call `"$vcvars`" && set DISTUTILS_USE_SDK=1 && " +
+$cmd = "call `"$vcvars`" $vcvarsArgs && set DISTUTILS_USE_SDK=1 && " +
        "cd /d `"$tex\custom_rasterizer`" && `"$Py`" -m pip install --no-build-isolation $PipArgs . && " +
        "cd /d `"$tex\differentiable_renderer`" && `"$Py`" -m pip install --no-build-isolation $PipArgs ."
 & uv pip install --python $Py @UvArgs pip setuptools wheel
 cmd /c $cmd
-if ($LASTEXITCODE -ne 0) { Fail "Falló la compilación de las extensiones de textura. Revisa CUDA 12.4 y VS Build Tools." }
+if ($LASTEXITCODE -ne 0) { Fail "Falló la compilación de las extensiones de textura. Pulsa «Verificar CUDA» en Requisitos." }
 
 if (-not $SkipSF3D) {
     Step "Stable Fast 3D (extensiones)"
     $sf = Join-Path $Vendor "stable-fast-3d"
     Install-Reqs (Join-Path $sf "requirements.txt")
-    $cmd = "call `"$vcvars`" && set DISTUTILS_USE_SDK=1 && cd /d `"$sf`" && " +
+    $cmd = "call `"$vcvars`" $vcvarsArgs && set DISTUTILS_USE_SDK=1 && cd /d `"$sf`" && " +
            "`"$Py`" -m pip install --no-build-isolation $PipArgs ./texture_baker ./uv_unwrapper"
     cmd /c $cmd
     if ($LASTEXITCODE -ne 0) { Write-Host "AVISO: SF3D no compiló; el resto sigue funcionando." -ForegroundColor Yellow }

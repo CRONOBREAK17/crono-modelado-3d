@@ -2,7 +2,7 @@
 sin los modelos de IA. Ventana con cada pieza: ya instalada, instalándose, falta o no aplica.
 
 Piezas:
-  - Con GPU NVIDIA: Git, Visual Studio C++ y CUDA 12.4 (install_base.ps1, con winget), Blender portátil
+  - Con GPU NVIDIA: Git, Visual Studio C++ y CUDA 12.6 (install_base.ps1, con winget), Blender portátil
     y el «Motor de IA» (setup_gpu.ps1, PyTorch CUDA y librerías; espera a los programas anteriores).
   - Sin NVIDIA: Blender portátil y el «Motor de IA sin GPU» (setup_cpu.ps1).
 """
@@ -76,7 +76,7 @@ def survey() -> list[Piece]:
                     "nvidia.com, no desde aquí.")]
     for cid, name, what in (("git", "Git", "Descarga el código de algunos modelos"),
                             ("vs", "Visual Studio C++", "Compila las extensiones de textura"),
-                            ("cuda", "CUDA Toolkit 12.4", "Compila y corre la IA en la GPU")):
+                            ("cuda", "CUDA Toolkit 12.6", "Compila y corre la IA en la GPU")):
         key = {"git": "Git", "vs": "Visual Studio C++", "cuda": "CUDA Toolkit"}[cid]
         c = checks[key]
         if not gpu:
@@ -104,7 +104,7 @@ def enqueue_missing(mgr: DownloadManager, pieces: list[Piece]) -> list[str]:
         t = mgr.tasks.get(PREREQ_TASK)
         if not (t and t.active):
             mgr.enqueue(comps.Component(
-                id=PREREQ_TASK, name="Programas base (Git, Visual Studio C++, CUDA 12.4)",
+                id=PREREQ_TASK, name="Programas base (Git, Visual Studio C++, CUDA 12.6)",
                 description="Se instalan con winget", kind="env", estimate_bytes=int(6 * comps.GB),
                 needed_for="Motor de IA", recommended=False, script="install_base.ps1",
                 script_args=["-Items", ",".join(prereqs)]))

@@ -99,6 +99,12 @@ class RequirementsPage(QWidget):
         head.addWidget(self.checks_toggle)
         head.addWidget(self.checks_summary)
         head.addStretch(1)
+        self.btn_cuda = QPushButton("🔎  Verificar CUDA")
+        self.btn_cuda.setToolTip("Revisa driver, CUDA Toolkit, compilador de Visual Studio y PyTorch, y dice qué "
+                                 "falta para que el motor de IA use la GPU. Si falta CUDA, lo instala.")
+        self.btn_cuda.clicked.connect(self.show_cuda_check)
+        head.addWidget(self.btn_cuda)
+        self.cuda_dialog = None
         self.btn_base = QPushButton("🧰  Instalar lo básico (sin modelos)…")
         self.btn_base.setObjectName("primary")
         self.btn_base.setToolTip("Revisa qué tiene esta PC y baja de internet Blender, el motor de IA y los "
@@ -175,7 +181,11 @@ class RequirementsPage(QWidget):
         sec2 = QLabel("Componentes para descargar")
         sec2.setObjectName("section")
         lay.addWidget(sec2)
-        self.table = QTableWidget(len(comps.CATALOG), 6)
+        # Lo ya descargado va al final y plegado (botón «Ya descargados» bajo la tabla).
+        self.cat = sorted(comps.CATALOG, key=lambda c: c.installed())
+        self.show_done = False
+        self._visible_rows = -1
+        self.table = QTableWidget(len(self.cat), 6)
         self.table.setHorizontalHeaderLabels(["", "Componente y ubicación", "Se usa para", "Tamaño", "Estado", ""])
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionMode(QAbstractItemView.NoSelection)
@@ -187,10 +197,9 @@ class RequirementsPage(QWidget):
         for c, w in ((2, 160), (3, 90), (4, 150), (5, 90)):
             hh.setSectionResizeMode(c, QHeaderView.Fixed)
             self.table.setColumnWidth(c, w)
-        self.table.setMinimumHeight(ROW_H * len(comps.CATALOG) + 40)
         self.boxes: dict[str, QCheckBox] = {}
         saved = set((settings.value("selected_components", "") or "").split(","))
-        for i, c in enumerate(comps.CATALOG):
+        for i, c in enumerate(self.cat):
             cb = QCheckBox()
             cb.setChecked(c.id in saved if saved != {""} else c.recommended)
             cb.stateChanged.connect(self._update_totals)
@@ -215,6 +224,12 @@ class RequirementsPage(QWidget):
             self.table.setRowHeight(i, ROW_H)
         self._render_locations()
         lay.addWidget(self.table)
+        self.done_toggle = QPushButton()
+        self.done_toggle.setFlat(True)
+        self.done_toggle.setCursor(Qt.PointingHandCursor)
+        self.done_toggle.setStyleSheet("text-align:left; font-weight:600;")
+        self.done_toggle.clicked.connect(self._toggle_done)
+        lay.addWidget(self.done_toggle)
 
         tok_row = QHBoxLayout()
         tok_lbl = QLabel("Token de Hugging Face (sólo para Stable Fast 3D):")
@@ -281,7 +296,7 @@ class RequirementsPage(QWidget):
             self._render_checks()
         if self._sizes_ready:
             self._sizes_ready = False
-            for i, c in enumerate(comps.CATALOG):
+            for i, c in enumerate(self.cat):
                 item = self.table.item(i, 3)
                 item.setText(human(c.size) if not c.size_error else "~" + human(c.size))
                 item.setToolTip(c.size_error)
@@ -331,7 +346,7 @@ class RequirementsPage(QWidget):
 
     def _render_locations(self):
         self._loc_state = {}
-        for i, c in enumerate(comps.CATALOG):
+        for i, c in enumerate(self.cat):
             self._set_location(i, c)
 
     def _set_location(self, i: int, c: comps.Component) -> None:
@@ -433,9 +448,13 @@ class RequirementsPage(QWidget):
 
     def _render_status(self):
         p = palette(self.theme())
-        for i, c in enumerate(comps.CATALOG):
+        done = 0
+        for i, c in enumerate(self.cat):
             t = self.mgr.tasks.get(c.id)
-            if c.installed() and (not t or t.status == "completado"):
+            finished = c.installed() and (not t or t.status == "completado")
+            done += finished
+            self.table.setRowHidden(i, finished and not self.show_done)
+            if finished:
                 text, col = "✔ Instalado", p["ok"]
             elif t and t.active:
                 text, col = f"{t.status.capitalize()} {t.progress * 100:.0f}%", p["accent"]
@@ -451,6 +470,34 @@ class RequirementsPage(QWidget):
                 item.setText(text)
                 item.setForeground(QColor(col))
                 item.setToolTip(t.message if t else "")
+        self._fit_table(done)
+
+    def _fit_table(self, done: int) -> None:
+        """Alto de la tabla según las filas visibles y texto del botón de los ya descargados."""
+        visible = sum(not self.table.isRowHidden(i) for i in range(self.table.rowCount()))
+        if visible != self._visible_rows:
+            self._visible_rows = visible
+            self.table.setFixedHeight(ROW_H * visible + self.table.horizontalHeader().height() + 6)
+        self.done_toggle.setVisible(done > 0)
+        self.done_toggle.setText(("▾  Ocultar" if self.show_done else "▸  Mostrar")
+                                 + f" ya descargados ({done})")
+
+    def _toggle_done(self) -> None:
+        self.show_done = not self.show_done
+        self._render_status()
+
+    def show_cuda_check(self):
+        from .cuda_check import CudaCheckDialog
+
+        if self.cuda_dialog is None:
+            self.cuda_dialog = CudaCheckDialog(self.mgr, self.theme, self.window(),
+                                               open_downloads=self.open_downloads.emit)
+        else:
+            self.cuda_dialog.check()
+        self.cuda_dialog.show()
+        self.cuda_dialog.raise_()
+        self.cuda_dialog.activateWindow()
+        self.run_checks()
 
     def _update_totals(self):
         sel = [c for c in comps.CATALOG if self.boxes[c.id].isChecked() and not c.installed()]
