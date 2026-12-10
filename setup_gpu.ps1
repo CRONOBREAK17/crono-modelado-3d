@@ -136,10 +136,25 @@ uv pip install --python $Py @UvArgs -e (Join-Path $Vendor "Hunyuan3D-2")
 
 # ------------------------------------------------- extensiones CUDA (C++)
 Step "Compilando rasterizador y renderer de texturas (tarda varios minutos)"
-$tex = Join-Path $Vendor "Hunyuan3D-2\hy3dgen\texgen"
+# ninja/nvcc fallan con letras como la Ñ en la ruta («missing and no known rule to make it»): si la
+# carpeta de la app no es ASCII, se compila a través de una unión de directorio con ruta ASCII.
+$BRoot = $Root
+if ($Root -match '[^\x20-\x7E]') {
+    $BRoot = Join-Path $env:SystemDrive "crono3d_build"
+    if (Test-Path $BRoot) {
+        if ((Get-Item $BRoot -Force).LinkType -eq "Junction") { cmd /c rmdir "$BRoot" | Out-Null }
+        else { Fail "$BRoot existe y no es un enlace: bórralo o renómbralo y vuelve a intentar." }
+    }
+    New-Item -ItemType Junction -Path $BRoot -Target $Root | Out-Null
+    Write-Host "Ruta con acentos o Ñ: compilo a través de $BRoot"
+}
+$BPy = Join-Path $BRoot ".venv\Scripts\python.exe"
+$BVendor = Join-Path $BRoot "vendor"
+$BPipArgs = if ($Offline) { "--no-index --find-links `"$(Join-Path $BRoot 'offline\wheels\gpu')`"" } else { "" }
+$tex = Join-Path $BVendor "Hunyuan3D-2\hy3dgen\texgen"
 $cmd = "call `"$vcvars`" $vcvarsArgs && set DISTUTILS_USE_SDK=1 && " +
-       "cd /d `"$tex\custom_rasterizer`" && `"$Py`" -m pip install --no-build-isolation $PipArgs . && " +
-       "cd /d `"$tex\differentiable_renderer`" && `"$Py`" -m pip install --no-build-isolation $PipArgs ."
+       "cd /d `"$tex\custom_rasterizer`" && `"$BPy`" -m pip install --no-build-isolation $BPipArgs . && " +
+       "cd /d `"$tex\differentiable_renderer`" && `"$BPy`" -m pip install --no-build-isolation $BPipArgs ."
 & uv pip install --python $Py @UvArgs pip setuptools wheel
 cmd /c $cmd
 if ($LASTEXITCODE -ne 0) { Fail "Falló la compilación de las extensiones de textura. Pulsa «Verificar CUDA» en Requisitos." }
@@ -148,11 +163,12 @@ if (-not $SkipSF3D) {
     Step "Stable Fast 3D (extensiones)"
     $sf = Join-Path $Vendor "stable-fast-3d"
     Install-Reqs (Join-Path $sf "requirements.txt")
-    $cmd = "call `"$vcvars`" $vcvarsArgs && set DISTUTILS_USE_SDK=1 && cd /d `"$sf`" && " +
-           "`"$Py`" -m pip install --no-build-isolation $PipArgs ./texture_baker ./uv_unwrapper"
+    $cmd = "call `"$vcvars`" $vcvarsArgs && set DISTUTILS_USE_SDK=1 && cd /d `"$(Join-Path $BVendor 'stable-fast-3d')`" && " +
+           "`"$BPy`" -m pip install --no-build-isolation $BPipArgs ./texture_baker ./uv_unwrapper"
     cmd /c $cmd
     if ($LASTEXITCODE -ne 0) { Write-Host "AVISO: SF3D no compiló; el resto sigue funcionando." -ForegroundColor Yellow }
 }
+if ($BRoot -ne $Root) { cmd /c rmdir "$BRoot" | Out-Null }  # sólo quita el enlace, no los archivos
 
 # ---------------------------------------------------------------- pesos
 # Carpeta de modelos elegida en la app (Requisitos) o <app>\models
