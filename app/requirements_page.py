@@ -171,61 +171,6 @@ class RequirementsPage(QWidget):
         lay.addWidget(card)
         self._render_models_dir()
 
-        # ---- Paquete sin internet
-        sec4 = QLabel("Llevar a una PC sin internet (USB)")
-        sec4.setObjectName("section")
-        lay.addWidget(sec4)
-        pk = QFrame()
-        pk.setObjectName("card")
-        pl = QVBoxLayout(pk)
-        pl.setContentsMargins(16, 12, 16, 12)
-        info = QLabel("Arma aquí (con internet, no hace falta NVIDIA) una carpeta con la app y <b>lo que marques "
-                      "abajo en «Componentes para descargar»</b>: lo que falte se descarga primero y luego se "
-                      "copia al paquete. «Motor de IA» y «UniRig» se guardan listos para instalar sin internet "
-                      "(PyTorch CUDA, librerías y Python portátil). Copia la carpeta a la USB, pégala en la otra PC "
-                      "y en Requisitos instala «Motor de IA».")
-        info.setObjectName("muted")
-        info.setWordWrap(True)
-        pl.addWidget(info)
-        opts = QHBoxLayout()
-        self.pk_inst = QCheckBox("Incluir instaladores (CUDA 12.4, VS C++, Git · ~7 GB)")
-        self.pk_inst.setChecked(True)
-        self.pk_inst.stateChanged.connect(lambda _=0: self._update_pack_summary())
-        self.pk_summary = QLabel()
-        self.pk_summary.setObjectName("muted")
-        for w in (self.pk_inst, self.pk_summary):
-            opts.addWidget(w)
-        opts.addStretch(1)
-        b_all = QPushButton("Marcar todo")
-        b_all.setToolTip("Marca todos los componentes de la tabla (menos el motor sin GPU)")
-        b_all.clicked.connect(lambda: [cb.setChecked(cid != "cpu") for cid, cb in self.boxes.items()])
-        opts.addWidget(b_all)
-        self.btn_pack =QPushButton("💾  Crear paquete sin internet…")
-        self.btn_pack.clicked.connect(self.make_offline_pack)
-        opts.addWidget(self.btn_pack)
-        pl.addLayout(opts)
-        lay.addWidget(pk)
-
-        # ---- Instalar en el disco de esta PC (sin la USB)
-        sec5 = QLabel("Instalar en esta PC")
-        sec5.setObjectName("section")
-        lay.addWidget(sec5)
-        lc = QFrame()
-        lc.setObjectName("card")
-        ll = QHBoxLayout(lc)
-        ll.setContentsMargins(16, 12, 16, 12)
-        linfo = QLabel("Copia la app al disco de esta PC para abrirla sin la USB: incluye Blender, el motor de IA "
-                       "ya instalado y tu configuración, pero <b>no los modelos de IA</b> (ni el historial). La "
-                       "copia los sigue buscando en la carpeta de modelos de arriba; puedes cambiarla después. "
-                       "No usa internet y crea un acceso directo en el Escritorio.")
-        linfo.setObjectName("muted")
-        linfo.setWordWrap(True)
-        ll.addWidget(linfo, 1)
-        self.btn_local = QPushButton("🖥️  Instalar en esta PC (sin modelos)…")
-        self.btn_local.clicked.connect(self.install_local)
-        ll.addWidget(self.btn_local)
-        lay.addWidget(lc)
-
         # ---- Componentes
         sec2 = QLabel("Componentes para descargar")
         sec2.setObjectName("section")
@@ -270,7 +215,6 @@ class RequirementsPage(QWidget):
             self.table.setRowHeight(i, ROW_H)
         self._render_locations()
         lay.addWidget(self.table)
-        self._update_pack_summary()
 
         tok_row = QHBoxLayout()
         tok_lbl = QLabel("Token de Hugging Face (sólo para Stable Fast 3D):")
@@ -519,96 +463,6 @@ class RequirementsPage(QWidget):
         self.btn_dl.setEnabled(bool(sel))
         self.settings.setValue("selected_components",
                                ",".join(c.id for c in comps.CATALOG if self.boxes[c.id].isChecked()))
-        self._update_pack_summary()
-
-    def _pack_selection(self) -> list[comps.Component]:
-        # El motor sin GPU (CPU) no se empaqueta: la PC de destino usa el motor CUDA.
-        return [c for c in comps.CATALOG if self.boxes[c.id].isChecked() and c.id != "cpu"]
-
-    def _pack_bytes(self, sel: list[comps.Component], models_in_place: bool = False) -> int:
-        need = 1024 ** 3  # app + Python portátil + código de los modelos
-        for c in sel:
-            if models_in_place and c.in_models_dir:
-                continue
-            if c.id == "env":
-                need += 6 * 1024 ** 3  # librerías del motor (las de la tabla son lo instalado, no los .whl)
-            elif c.id == "unirig":
-                need += 4 * 1024 ** 3
-            else:
-                need += c.size
-        if self.pk_inst.isChecked():
-            need += 7 * 1024 ** 3
-        return need
-
-    def _update_pack_summary(self):
-        sel = self._pack_selection()
-        self.pk_summary.setText(f"{len(sel)} componentes marcados · paquete ~{human(self._pack_bytes(sel))}")
-
-    def make_offline_pack(self):
-        t = self.mgr.tasks.get("offline_pack")
-        if t and t.active:
-            self.open_downloads.emit()
-            return
-        dest = QFileDialog.getExistingDirectory(self, "Elige dónde crear el paquete (tu USB o un disco)",
-                                                str(Path.home()))
-        if not dest:
-            return
-        dest_p = Path(dest)
-        sel = self._pack_selection()
-        # Si los modelos ya están en la misma memoria (p. ej. E:\Models y el paquete en E:\), no se duplican:
-        # el paquete apunta a esa carpeta con una ruta relativa.
-        app_dir = (dest_p / "CRONO MODELADO 3D").resolve()
-        mdir = paths.MODELS_DIR.resolve()
-        in_place = (mdir.drive.lower() == app_dir.drive.lower() and mdir.drive != ""
-                    and app_dir not in mdir.parents and mdir != app_dir / "models")
-        need = self._pack_bytes(sel, in_place)
-        free = comps.free_disk_bytes(dest_p)
-        if free and free < need:
-            if QMessageBox.question(
-                    self, "Paquete sin internet",
-                    f"El paquete ocupa ~{human(need)} y en {dest_p.anchor or dest} hay {human(free)} libres.\n"
-                    "¿Crear igualmente?") != QMessageBox.Yes:
-                return
-        self.settings.setValue("hf_token", self.token.text().strip())
-        ids = {c.id for c in sel}
-        args = ["-Dest", str(dest_p)]
-        if "env" not in ids:
-            args.append("-NoGpu")
-        if "unirig" in ids:
-            args.append("-UniRig")
-        if "blender" not in ids:
-            args.append("-NoBlender")
-        if self.pk_inst.isChecked():
-            args.append("-Installers")
-        # Modelos marcados: los que falten se descargan antes; el paquete espera a que terminen.
-        models = [c for c in sel if c.in_models_dir]
-        wait = []
-        for c in models:
-            if not c.installed():
-                self.mgr.enqueue(c)
-                wait.append(c.id)
-        if models:
-            lst = paths.DATA_DIR / "paquete_modelos.txt"
-            lst.parent.mkdir(parents=True, exist_ok=True)
-            rels = sorted({str(c.location().relative_to(paths.MODELS_DIR)) for c in models})
-            lst.write_text("\n".join(rels) + "\n", encoding="utf-8")
-            args += ["-ModelList", str(lst), "-ModelsDir", str(paths.MODELS_DIR)]
-            if in_place:
-                args.append("-ModelsInPlace")
-        comp = comps.Component(
-            id="offline_pack", name="Paquete sin internet (USB)",
-            description=f"Se crea en {dest_p / 'CRONO MODELADO 3D'}", kind="env", estimate_bytes=need,
-            needed_for="Instalar en otra PC", recommended=False, script="make_offline_pack.ps1",
-            script_args=args, wait_for=wait)
-        self.mgr.enqueue(comp)
-        self.open_downloads.emit()
-        QMessageBox.information(
-            self, "Paquete sin internet",
-            f"Creando el paquete en:\n{dest_p / 'CRONO MODELADO 3D'}\n\n"
-            + (f"Los modelos ya están en esta memoria ({paths.MODELS_DIR}): no se copian, el paquete los usa "
-               "desde ahí. Lleva las dos carpetas juntas, una al lado de la otra.\n\n" if in_place and models else "")
-            + "Sigue el avance en ⬇︎ Descargas. "
-            "Si se corta, vuelve a pulsar el botón con la misma carpeta: retoma lo que falta.")
 
     def show_base_setup(self):
         from .base_setup import BaseSetupDialog
@@ -620,39 +474,6 @@ class RequirementsPage(QWidget):
         self.base_dialog.show()
         self.base_dialog.raise_()
         self.base_dialog.activateWindow()
-
-    def install_local(self):
-        t = self.mgr.tasks.get("install_local")
-        if t and t.active:
-            self.open_downloads.emit()
-            return
-        start = Path("C:/") if Path("C:/").exists() else Path.home()
-        dest = QFileDialog.getExistingDirectory(self, "Elige en qué disco o carpeta de esta PC instalar", str(start))
-        if not dest:
-            return
-        app_dir = (Path(dest) / "CRONO MODELADO 3D").resolve()
-        root = paths.ROOT.resolve()
-        if app_dir == root or root in app_dir.parents:
-            QMessageBox.warning(self, "Instalar en esta PC", f"La app ya está en:\n{root}\n\nElige otra carpeta.")
-            return
-        if app_dir.drive.lower() == root.drive.lower():
-            if QMessageBox.question(
-                    self, "Instalar en esta PC",
-                    f"La app ya corre desde el disco {root.drive}. ¿Copiarla igualmente a\n{app_dir}?") != QMessageBox.Yes:
-                return
-        comp = comps.Component(
-            id="install_local", name="Instalar en esta PC (sin modelos)",
-            description=f"Se copia a {app_dir}", kind="env", estimate_bytes=0,
-            needed_for="Usar la app sin la USB", recommended=False, script="install_local.ps1",
-            script_args=["-Dest", str(app_dir), "-ModelsDir", str(paths.MODELS_DIR)])
-        self.mgr.enqueue(comp)
-        self.open_downloads.emit()
-        QMessageBox.information(
-            self, "Instalar en esta PC",
-            f"Copiando la app a:\n{app_dir}\n\nSigue el avance en ⬇︎ Descargas. Al terminar ábrela con el acceso "
-            "directo «CRONO MODELADO 3D» del Escritorio.\n\nLos modelos de IA se siguen leyendo de:\n"
-            f"{paths.MODELS_DIR}\nSi están en la USB, conéctala para generar con IA, o cópialos al disco y "
-            "cambia la carpeta de modelos en Requisitos.")
 
     def download_selected(self):
         self.settings.setValue("hf_token", self.token.text().strip())

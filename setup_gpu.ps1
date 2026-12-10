@@ -19,7 +19,7 @@ Set-Location $PSScriptRoot
 $Root = $PSScriptRoot
 $Py = Join-Path $Root ".venv\Scripts\python.exe"
 $Vendor = Join-Path $Root "vendor"
-# Paquete sin internet (make_offline_pack.ps1): si existe offline\wheels\gpu se instala todo desde ahí.
+# Si existe offline\wheels\gpu (copia hecha a mano) se instala todo desde ahí, sin internet.
 $Off = Join-Path $Root "offline"
 $W = Join-Path $Off "wheels\gpu"
 $Offline = Test-Path $W
@@ -35,7 +35,7 @@ if ([Environment]::GetEnvironmentVariable("CUDA_PATH", "Machine")) { $env:CUDA_P
 
 # ---------------------------------------------------------------- chequeos
 Step "Verificando requisitos"
-if (-not (Get-Command nvidia-smi -ErrorAction SilentlyContinue)) { Fail "No encuentro nvidia-smi. Instala el driver NVIDIA. (Para llevar todo a otra PC sin internet usa «Crear paquete sin internet» en Requisitos.)" }
+if (-not (Get-Command nvidia-smi -ErrorAction SilentlyContinue)) { Fail "No encuentro nvidia-smi. Instala el driver NVIDIA." }
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader
 if (-not $Offline -and -not (Get-Command git -ErrorAction SilentlyContinue)) { Fail "Falta Git: https://git-scm.com/download/win" }
 $nvcc = Get-Command nvcc -ErrorAction SilentlyContinue

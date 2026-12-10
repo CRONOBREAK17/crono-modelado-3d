@@ -167,7 +167,7 @@ class DownloadManager:
                     pass
             self._schedule()
             if t.status in ("completado", "error", "cancelado"):
-                # Una tarea en espera (paquete USB) puede depender de ésta: volver a mirar.
+                # Una tarea en espera (p. ej. el motor de IA) puede depender de ésta: volver a mirar.
                 threading.Timer(0.5, self._schedule).start()
 
     # ------------------------------------------------------- descargas

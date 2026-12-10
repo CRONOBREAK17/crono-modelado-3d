@@ -64,7 +64,7 @@ Copy-Item -Recurse -Force viewer "$Dist\viewer"
 New-Item -ItemType Directory -Force "$Dist\server" | Out-Null
 robocopy server "$Dist\server" /E /XD __pycache__ /NFL /NDL /NJH /NJS | Out-Null
 robocopy third_party "$Dist\third_party" /E /XD __pycache__ /NFL /NDL /NJH /NJS | Out-Null
-foreach ($f in "setup_gpu.ps1", "setup_unirig.ps1", "setup_cpu.ps1", "make_offline_pack.ps1", "install_local.ps1", "install_base.ps1", "requirements-server.txt", "README.md") { Copy-Item -Force $f $Dist }
+foreach ($f in "setup_gpu.ps1", "setup_unirig.ps1", "setup_cpu.ps1", "install_base.ps1", "requirements-server.txt", "README.md") { Copy-Item -Force $f $Dist }
 foreach ($d in $Linked) {
     if (Test-Path $d) { New-Item -ItemType Junction -Path (Join-Path $Dist $d) -Target (Resolve-Path $d) | Out-Null }
 }

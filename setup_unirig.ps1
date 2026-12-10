@@ -10,7 +10,7 @@ $Root = $PSScriptRoot
 $Venv = Join-Path $Root ".venv_unirig"
 $Py = Join-Path $Venv "Scripts\python.exe"
 $Repo = Join-Path $Root "vendor\UniRig"
-# Paquete sin internet (make_offline_pack.ps1 -UniRig)
+# Sin internet: offline\wheels\unirig (copia hecha a mano)
 $Off = Join-Path $Root "offline"
 $W = Join-Path $Off "wheels\unirig"
 $Offline = Test-Path $W
