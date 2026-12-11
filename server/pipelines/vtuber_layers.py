@@ -509,7 +509,15 @@ def build(image_path: Path, out_dir: Path, progress=lambda f, m: None) -> dict:
     for side, b in A["brows"].items():
         add(f"ceja_{side}", rgb, _feather(b["mask"], 0.7) * alpha, "brow", 1.25, 23, brow=side)
         brow_meta[side] = dict(box=list(b["box"]))
-    add("boca", rgb, _feather(A["mouth"], 0.8) * alpha, "mouth", 1.25, 24)
+    # Boca en dos labios: al hablar el de abajo baja con la mandíbula y se ve el interior entre los dos.
+    my = int(round(A["mouth_c"][1]))
+    yy_m = np.arange(h)[:, None]
+    up_m, lo_m = A["mouth"] & (yy_m <= my), A["mouth"] & (yy_m > my)
+    if up_m.sum() > 20 and lo_m.sum() > 20:
+        add("labio_sup", rgb, _feather(up_m, 0.8) * alpha, "mouth", 1.25, 24, part="sup")
+        add("labio_inf", rgb, _feather(lo_m, 0.8) * alpha, "mouth", 1.25, 25, part="inf")
+    else:
+        add("boca", rgb, _feather(A["mouth"], 0.8) * alpha, "mouth", 1.25, 24)
     add("pelo_delante", rgb, _feather(A["hair_front"], 0.8) * alpha, "hair", 1.45, 30, mat=hair_mat)
     iris_any = np.zeros((h, w), bool)
     for e in A["eyes"].values():

@@ -21,6 +21,7 @@ NAMES = {
     "pestanas_l": "eyelash-l", "pestanas_r": "eyelash-r",
     "ceja_l": "eyebrow-l", "ceja_r": "eyebrow-r",
     "boca": "mouth",
+    "labio_sup": "upper lip", "labio_inf": "lower lip",
     "pelo_delante": "front hair",
     "pelo_lados": "side hair",
 }
