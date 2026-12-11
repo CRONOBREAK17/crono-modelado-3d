@@ -8,30 +8,33 @@ $Dist = "dist\$Name"
 
 uv pip install --python $Py -r requirements.txt pyinstaller
 
-# Carpetas pesadas (modelos, Blender, entornos de IA) que viven en la raíz del proyecto.
-# En dist\ se enlazan con uniones de directorio, sin copiar gigas. Se quitan antes de
-# compilar (rmdir sólo borra el enlace, nunca el contenido) para que PyInstaller no las toque.
-$Linked = "models", "tools", "vendor", ".venv_cpu", ".venv_unirig"
-foreach ($d in $Linked) {
-    $link = Join-Path $Dist $d
-    if (Test-Path $link) {
-        if ((Get-Item $link -Force).LinkType -eq "Junction") { cmd /c rmdir "$link" | Out-Null }
-        else { throw "$link no es un enlace: muévelo antes de compilar" }
-    }
-}
-
 # La app no puede estar abierta: PyInstaller vacía la carpeta del exe.
 $exe = Join-Path (Resolve-Path ".") "$Dist\$Name.exe"
 if (Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }) {
-    throw "Cierra CRONO MODELADO 3D antes de compilar."
+    throw "Cierra CRONO MODELADO 3D (y los procesos «crono3d» de Claude) antes de compilar."
 }
-# Historial de trabajos y ajustes del usuario (data\): se aparta y se devuelve al final.
-$Keep = "dist\_keep_data"
-$UserData = Join-Path $Dist "data"
-if (Test-Path $UserData) {
-    if (Test-Path $Keep) { throw "Ya existe $Keep de una compilación anterior: devuélvelo a $UserData antes de seguir." }
-    try { Move-Item $UserData $Keep -ErrorAction Stop }
-    catch { throw "No puedo apartar $UserData (¿el servidor de la app sigue abierto?). Ciérralo y vuelve a compilar." }
+
+# Carpetas pesadas junto al exe: modelos, Blender, entornos de IA instalados desde la app (.venv,
+# .venv_unirig…) y el código de los modelos (vendor). PyInstaller vacía la carpeta del exe, así que
+# antes de compilar los enlaces se quitan (rmdir sólo borra el enlace) y las carpetas reales se
+# apartan a dist\_keep (mismo disco: es instantáneo); al final vuelven a su sitio.
+$Linked = "models", "tools", "vendor", ".venv_cpu", ".venv_unirig"
+$Heavy = @($Linked) + ".venv", "data"
+$Keep = "dist\_keep"
+if (Test-Path $Keep) { throw "Ya existe $Keep de una compilación anterior: devuelve su contenido a $Dist antes de seguir." }
+foreach ($d in $Heavy) {
+    $item = Join-Path $Dist $d
+    if (-not (Test-Path $item)) { continue }
+    if ((Get-Item $item -Force).LinkType -eq "Junction") { cmd /c rmdir "$item" | Out-Null; continue }
+    New-Item -ItemType Directory -Force $Keep | Out-Null
+    try { Move-Item $item (Join-Path $Keep $d) -ErrorAction Stop }
+    catch { throw "No puedo apartar $item (¿la app o una instalación sigue abierta?). Ciérrala y vuelve a compilar." }
+}
+function Restore-Kept {
+    if (-not (Test-Path $Keep)) { return }
+    New-Item -ItemType Directory -Force $Dist | Out-Null
+    Get-ChildItem $Keep -Force | ForEach-Object { Move-Item $_.FullName (Join-Path $Dist $_.Name) }
+    Remove-Item $Keep
 }
 
 & $Py -m PyInstaller --noconfirm --clean --windowed --onedir `
