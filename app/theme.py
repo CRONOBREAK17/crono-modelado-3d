@@ -126,6 +126,19 @@ QPushButton#primary:hover {{ color:#ffffff; border:1px solid rgba(255,255,255,0.
 QPushButton#primary:pressed {{ padding-top:12px; padding-bottom:10px; }}
 QPushButton#chip {{ border-radius:14px; padding:5px 12px; font-size:9pt; }}
 QPushButton#chip:checked {{ background:{grad}; color:#ffffff; border:none; font-weight:600; }}
+QPushButton#step {{ background:{p['glass2']}; border:1px solid {p['border_soft']}; border-radius:14px;
+    padding:9px 4px; font-size:9pt; color:{p['muted']}; min-height:40px; }}
+QPushButton#step:hover {{ color:{p['text']}; border:1px solid {p['accent3']}; background:{p['hover']}; }}
+QPushButton#step:checked {{ background:{grad}; color:#ffffff; border:none; font-weight:700; }}
+QPushButton#primarySmall {{ background:{grad}; color:#ffffff; font-weight:600; border:none; border-radius:10px;
+    padding:8px 12px; }}
+QPushButton#primarySmall:hover {{ color:#ffffff; border:1px solid rgba(255,255,255,0.65); }}
+QToolButton#iconBtn {{ font-size:13pt; padding:4px 10px; }}
+QToolButton#iconBtn::menu-indicator {{ image:none; width:0; }}
+QLabel#detailTitle {{ font-weight:600; color:{p['text']}; }}
+QPlainTextEdit#detail {{ background:transparent; border:none; padding:0; color:{p['muted']}; }}
+QListWidget#gallery::item, QListWidget#gallery::item:selected, QListWidget#gallery::item:hover {{
+    background:transparent; border:none; padding:0; margin:0; }}
 
 QToolButton {{ background:transparent; border:1px solid transparent; border-radius:10px; padding:6px 12px; }}
 QToolButton:hover {{ background:{p['hover']}; color:{p['accent']}; }}

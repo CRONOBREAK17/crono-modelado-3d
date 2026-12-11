@@ -120,6 +120,25 @@ def get_job(job_id: str):
     return job.to_dict()
 
 
+@app.get("/jobs/{job_id}/thumb")
+def job_thumb(job_id: str):
+    """Miniatura del trabajo (modelo dibujado o su imagen) para las tarjetas del historial."""
+    from .pipelines.thumbnail import thumbnail
+
+    job = manager.get(job_id)
+    if not job:
+        raise HTTPException(404, "No existe")
+    out = thumbnail(job.dir, job.outputs, config.JOBS_DIR) if job.status == "done" else None
+    if out is None:
+        from .pipelines.thumbnail import source_for
+
+        src = source_for(job.dir, {}, config.JOBS_DIR)   # en cola o fallido: la imagen de entrada si hay
+        if src is None:
+            raise HTTPException(404, "Sin miniatura")
+        return FileResponse(src[1], headers={"Cache-Control": "no-store"})
+    return FileResponse(out, headers={"Cache-Control": "no-store"})
+
+
 @app.get("/files/{rel_path:path}")
 def get_file(rel_path: str):
     path = (config.JOBS_DIR / rel_path).resolve()
