@@ -283,6 +283,14 @@ class VtuberPage(QWidget):
         self.btn_save_vrm.clicked.connect(self.save_vrm)
         self.btn_save_vrm.hide()
         rl.addWidget(self.btn_save_vrm)
+        self.btn_psd = QPushButton("Exportar PSD por capas (Live2D)…")
+        self.btn_psd.setToolTip("PSD con una capa por pieza y nombres estándar (face, eyewhite, irides, eyelash, "
+                                "eyebrow, mouth, front hair). Ábrelo en Live2D Cubism Editor o en PSD2Live para "
+                                "sacar el .moc3 para VTube Studio.")
+        self.btn_psd.clicked.connect(self.export_psd)
+        self.btn_psd.hide()
+        rl.addWidget(self.btn_psd)
+        self.pending_psd: str | None = None
         right.setMinimumWidth(260)
 
         split.addWidget(left)
@@ -860,6 +868,34 @@ class VtuberPage(QWidget):
         self.btn_vt_3d.setEnabled(not busy)
         self.btn_vt_3d.setText("Trabajando…" if busy else "Crear mi avatar 3D (.vrm)")
 
+    def export_psd(self):
+        it = self.models.currentItem()
+        job = self.win.jobs.get(it.data(Qt.UserRole)) if it else None
+        if not job or "rig" not in job.get("outputs", {}):
+            QMessageBox.information(self, "VTuber", "Elige primero un VTuber 2D de «Mis VTubers».")
+            return
+        if "psd" in job["outputs"]:
+            self._save_psd(job["outputs"]["psd"])
+            return
+        sub = self.win._submit("vtuber_psd", {"job": job["id"]})  # VTuber creado antes: se genera ahora
+        if sub:
+            self.pending_psd = sub["id"]
+            self.win.statusBar().showMessage("Creando el PSD por capas…", 8000)
+
+    def _save_psd(self, rel: str):
+        start = Path(str(self.settings.value("vt_dir", Path.home() / "Documents"))) / "mi_vtuber_capas.psd"
+        dest, _ = QFileDialog.getSaveFileName(self, "Guardar PSD por capas", str(start), "Photoshop (*.psd)")
+        if not dest:
+            return
+        self.settings.setValue("vt_dir", str(Path(dest).parent))
+        try:
+            self.win.api.download(rel, Path(dest))
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "VTuber", f"No se pudo guardar:\n{exc}")
+            return
+        self.win.statusBar().showMessage(f"PSD guardado en {dest}. Ábrelo en Live2D Cubism Editor o PSD2Live.", 15000)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(dest).parent)))
+
     def save_vrm(self):
         if not self.current_vrm_rel:
             return
@@ -880,6 +916,13 @@ class VtuberPage(QWidget):
     # ------------------------------------------------------------------ trabajos
     def on_jobs(self, jobs: dict, prev: dict):
         """Lo llama la ventana principal cada vez que llega la lista de trabajos."""
+        pj = jobs.get(self.pending_psd) if self.pending_psd else None
+        if pj and pj["status"] in ("done", "error"):
+            self.pending_psd = None
+            if pj["status"] == "done":
+                self._save_psd(pj["outputs"]["psd"])
+            else:
+                QMessageBox.warning(self, "VTuber", "No se pudo crear el PSD: " + (pj.get("error") or "")[:300])
         for jid in list(self.pending_chars) + list(self.pending_rigs) + list(self.pending_3d):
             j = jobs.get(jid)
             if not j:
@@ -1006,6 +1049,7 @@ class VtuberPage(QWidget):
     def load_rig(self, rel: str):
         self.mode, self.current_rig, self.current_vrm = "2d", rel, None
         self.look_panel.set_look(self._look())
+        self.btn_psd.show()
         self.look_scroll.show()
         self.look_hint.hide()
         self.btn_save_vrm.hide()
@@ -1027,6 +1071,7 @@ class VtuberPage(QWidget):
         self.mode, self.current_vrm, self.current_rig = "3d", url, None
         self.look_scroll.hide()
         self.look_hint.show()
+        self.btn_psd.hide()
         self.btn_save_vrm.setVisible(bool(self.current_vrm_rel))
         self.btn_snapshot.hide()
         self.view_label.setText("Modelo: avatar 3D (.vrm) · en «En vivo» lo mueves con tu cámara")

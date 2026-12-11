@@ -601,6 +601,18 @@ def vtuber_character(ctx, params: dict) -> None:
     ctx.progress(1.0, f"Listo: {count} opción(es) con {how}. Elige una y pulsa «Convertir en VTuber 2D»")
 
 
+def vtuber_psd(ctx, params: dict) -> None:
+    """PSD por capas de un VTuber 2D ya creado (params.job = id del trabajo vtuber2d)."""
+    from .vtuber_psd import export_psd
+
+    rig = config.JOBS_DIR / str(params.get("job", "")) / "vtuber2d" / "rig.json"
+    if not rig.exists():
+        raise ValueError("No encuentro ese VTuber 2D. Elige uno de «Mis VTubers».")
+    ctx.progress(0.3, "Creando el PSD por capas")
+    ctx.add_output("psd", export_psd(rig, ctx.dir / "vtuber_capas.psd"))
+    ctx.progress(1.0, "Listo: PSD por capas (face, eyewhite, irides, eyelash, eyebrow, mouth, front hair, body)")
+
+
 def vtuber2d(ctx, params: dict) -> None:
     """Una imagen de frente -> modelo VTuber 2D por capas (parts/*.png + rig.json) para el visor
     vtuber2d.html. Corre en CPU o GPU (rembg, MediaPipe y LaMa con ONNX)."""
@@ -614,6 +626,12 @@ def vtuber2d(ctx, params: dict) -> None:
     ctx.add_output("preview", ctx.dir / "vtuber2d" / "preview.png")
     ctx.job.params["_vtuber2d"] = {"parts": [p["id"] for p in rig["parts"]], "lama": INP.ready(),
                                    "brows": len(rig["brows"])}
+    try:  # PSD por capas con nombres estándar, para Live2D Cubism Editor o para generar el .moc3
+        from .vtuber_psd import export_psd
+
+        ctx.add_output("psd", export_psd(ctx.dir / "vtuber2d" / "rig.json", ctx.dir / "vtuber_capas.psd"))
+    except ImportError:
+        pass
     fill = "LaMa" if INP.ready() else "relleno básico (descarga «Relleno con IA (LaMa)» para mejor calidad)"
     ctx.progress(1.0, f"Listo: {len(rig['parts'])} capas · relleno con {fill}")
 
@@ -1227,6 +1245,7 @@ RUNNERS = {
     "vtuber2d": vtuber2d,
     "vtuber_character": vtuber_character,
     "vtuber3d": vtuber3d,
+    "vtuber_psd": vtuber_psd,
     "export": export,
     "print3d": print3d,
     "uv": smart_uv,

@@ -130,3 +130,21 @@ def test_layers_save_color_zones(tmp_path):
     assert mats.get("cuerpo") and mats.get("cara")
     assert all((tmp_path / m).exists() for m in mats.values() if m)
     assert {"skin", "hair", "cloth", "eyes", "brows"} <= set(rig["colors"])
+
+
+def test_psd_export_uses_standard_names(tmp_path):
+    from pathlib import Path
+
+    pytest.importorskip("psd_tools")
+    from server.pipelines import vtuber_layers as V
+    from server.pipelines.vtuber_psd import export_psd
+
+    if not V.ready():
+        pytest.skip("Falta MediaPipe o face_landmarker.task")
+    V.build(Path(__file__).parent / "data" / "vtuber_face.png", tmp_path)
+    from psd_tools import PSDImage
+
+    psd = PSDImage.open(export_psd(tmp_path / "rig.json", tmp_path / "x.psd"))
+    names = [l.name for l in psd]
+    assert names[0] == "body" and "face" in names and "front hair" in names
+    assert any(n.startswith("eyewhite-") for n in names)

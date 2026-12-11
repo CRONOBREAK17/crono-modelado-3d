@@ -38,7 +38,7 @@ uv pip install --python $Py -r (Join-Path $Root "requirements-server.txt") omega
     diffusers==0.31.0 accelerate "numpy<2"
 if ($LASTEXITCODE -ne 0) { Fail "No se pudieron instalar las dependencias." }
 # Animación desde video: MediaPipe sin sus dependencias (traería opencv-contrib, que choca con el headless).
-uv pip install --python $Py absl-py flatbuffers matplotlib opencv-python-headless sounddevice
+uv pip install --python $Py absl-py flatbuffers matplotlib opencv-python-headless sounddevice psd-tools
 uv pip install --python $Py --no-deps mediapipe==1.3.0
 
 Step "Prueba rápida"
