@@ -239,13 +239,14 @@ def anime_ready() -> bool:
     return (config.MODELS_DIR / ANIME_REPO / "model_index.json").exists()
 
 
-def vtuber_image(prompt: str, out_path: Path, seed: int = 1234) -> Path:
+def vtuber_image(prompt: str, out_path: Path, seed: int = 1234, model: str = "auto") -> Path:
     """Personaje para VTuber 2D: de frente, de pecho para arriba, fondo blanco.
-    Con «Animagine XL 4.0» (anime, 28 pasos) si está descargado; si no, SDXL-Turbo (4 pasos)."""
+    model: «animagine» (Animagine XL 4.0, anime, 28 pasos), «sdxl» (SDXL-Turbo, 4 pasos) o «auto»
+    (Animagine si está descargado; si no, SDXL-Turbo)."""
     import torch  # type: ignore
 
     g = torch.Generator(device="cuda").manual_seed(seed)
-    if anime_ready():
+    if model == "animagine" or (model == "auto" and anime_ready()):
         def load():
             from diffusers import StableDiffusionXLPipeline  # type: ignore
 

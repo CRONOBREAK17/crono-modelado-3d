@@ -568,12 +568,23 @@ def vtuber_character(ctx, params: dict) -> None:
         raise ValueError("Describe a tu personaje (pelo, ojos, ropa…)")
     count = max(1, min(4, int(params.get("count") or 1)))
     seed = int(params.get("seed", 1234))
-    gpu = use_gpu(params.get("engine", "auto"))
+    model = params.get("model", "auto")  # auto · animagine · sdxl · cpu
+    gpu = use_gpu(params.get("engine", "auto")) and model != "cpu"
+    if model in ("animagine", "sdxl") and not gpu:
+        name = "Animagine XL 4.0" if model == "animagine" else "SDXL-Turbo"
+        raise RuntimeError(f"{name} necesita una GPU NVIDIA y esta PC no tiene. Elige «SD-Turbo (sin GPU)» o "
+                           "«Automático» en «IA para dibujar», o créalo en la PC con la RTX.")
     if gpu:
         from . import gpu_models as gm
 
-        how = "Animagine XL 4.0" if gm.anime_ready() else "SDXL-Turbo"
-        make = gm.vtuber_image
+        if model == "animagine" and not gm.anime_ready():
+            raise RuntimeError("Para dibujar con Animagine XL 4.0 falta descargar en Requisitos: "
+                               "«VTuber — Animagine XL 4.0»")
+        if model == "sdxl" or (model == "auto" and not gm.anime_ready()):
+            how = "SDXL-Turbo"
+        else:
+            how = "Animagine XL 4.0"
+        make = lambda p, o, seed: gm.vtuber_image(p, o, seed=seed, model=model)  # noqa: E731
     else:
         from . import cpu_models as cm
 
@@ -709,11 +720,18 @@ def vtuber3d(ctx, params: dict) -> None:
                 raise ValueError("Describe a tu personaje o sube una imagen de cuerpo entero.")
             _missing(req["draw"], "dibujar el personaje")
         step = _Part(ctx, 0.0, 0.6)
-        engine = "auto" if req["gpu"] else "triposr"
+        shape = params.get("shape", "auto")  # auto · hunyuan21 · hunyuan2mini · sf3d · triposr
+        if shape not in ("auto", "triposr") and not req["gpu"]:
+            names = {"hunyuan21": "Hunyuan3D 2.1", "hunyuan2mini": "Hunyuan3D 2 mini", "sf3d": "Stable Fast 3D"}
+            raise RuntimeError(f"{names.get(shape, shape)} necesita una GPU NVIDIA y esta PC no tiene. Elige "
+                               "«TripoSR (sin GPU)» o «Automático» en «IA para el 3D», o créalo en la PC con la RTX.")
+        cpu = shape == "triposr" or not req["gpu"]
         if params.get("input"):
-            image_to_3d(step, {"input": params["input"], "engine": engine})
+            image_to_3d(step, {"input": params["input"], "engine": "triposr" if cpu else shape})
         else:
-            text_to_3d(step, {"prompt": prompt + ", anime style vtuber", "t_pose": True, "engine": engine,
+            text_to_3d(step, {"prompt": prompt + ", anime style vtuber", "t_pose": True,
+                              "engine": "triposr" if cpu else "auto",
+                              "shape_engine": shape,
                               "seed": int(params.get("seed", 1234))})
     rig = {k: v for k, v in params.items() if k in ("height", "title", "author", "commercial", "hair_chains")}
     vtuber(_Part(ctx, 0.6, 1.0), {**rig, "input": "model.glb"})

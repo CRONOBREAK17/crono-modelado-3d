@@ -96,3 +96,22 @@ def test_catalog_has_vtuber_models():
     assert str(V.LANDMARKER_FILE).replace("\\", "/") == face.dest
     assert str(INP.MODEL_FILE).replace("\\", "/") == comps.by_id("lama").dest
     assert str(T.LANDMARKER).replace("\\", "/") == face.dest
+
+
+def test_gpu_only_models_explain_on_cpu(tmp_path, monkeypatch):
+    import server.pipelines as P
+
+    monkeypatch.setattr(P, "use_gpu", lambda engine: False)
+    monkeypatch.setattr(P, "vtuber_requirements", lambda: {
+        "gpu": False, "rig3d": [], "shape": [], "draw": [], "layers": [], "live": []})
+
+    class Ctx:
+        dir = tmp_path
+
+        def progress(self, *a):
+            pass
+
+    with pytest.raises(RuntimeError, match="Animagine XL 4.0 necesita una GPU NVIDIA"):
+        P.vtuber_character(Ctx(), {"prompt": "chica", "model": "animagine"})
+    with pytest.raises(RuntimeError, match="Hunyuan3D 2.1 necesita una GPU NVIDIA"):
+        P.vtuber3d(Ctx(), {"prompt": "chica", "shape": "hunyuan21"})

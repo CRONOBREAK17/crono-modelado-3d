@@ -31,6 +31,16 @@ EXPRESSIONS = [("neutral", "Normal", "1"), ("alegre", "Alegre", "2"), ("enojado"
 BACKGROUNDS = [("Degradado", "grid"), ("Transparente (OBS)", "transparent"), ("Verde (chroma)", "green"),
                ("Azul (chroma)", "blue"), ("Color…", "color")]
 AVATAR_KINDS = ("vtuber", "vtuber3d")
+# (texto, valor, ¿necesita GPU NVIDIA?)
+DRAW_MODELS = [("Automático (la mejor que tengas)", "auto", False),
+               ("Animagine XL 4.0 · anime de calidad", "animagine", True),
+               ("SDXL-Turbo · rápido", "sdxl", True),
+               ("SD-Turbo · sin GPU (más simple)", "cpu", False)]
+SHAPE_MODELS = [("Automático (la mejor que tengas)", "auto", False),
+                ("Hunyuan3D 2.1 · calidad", "hunyuan21", True),
+                ("Hunyuan3D 2 mini · rápido", "hunyuan2mini", True),
+                ("Stable Fast 3D · vista previa", "sf3d", True),
+                ("TripoSR · sin GPU (simple, lento)", "triposr", False)]
 
 
 class ImageChoice(QToolButton):
@@ -258,6 +268,37 @@ class VtuberPage(QWidget):
         split.setStretchFactor(1, 1)
         split.setSizes([450, 750, 290])
 
+    def _model_combo(self, models: list, key: str) -> QComboBox:
+        cb = QComboBox()
+        for text, value, gpu in models:
+            cb.addItem(text + ("  — necesita GPU" if gpu else ""), value)
+        i = cb.findData(str(self.settings.value(key, "auto")))
+        cb.setCurrentIndex(max(0, i))
+        cb.currentIndexChanged.connect(lambda _=0: self.settings.setValue(key, cb.currentData()))
+        cb.setToolTip("Qué IA se usa. «Automático» elige la mejor que tengas descargada para tu PC.")
+        return cb
+
+    def _needs_gpu_blocked(self, cb: QComboBox, models: list, where: str) -> bool:
+        """Si eligió una IA que necesita GPU y esta PC no tiene, lo dice claro y no envía nada."""
+        value = cb.currentData()
+        needs = next((g for _, v, g in models if v == value), False)
+        if not needs or (self.req or {}).get("gpu"):
+            return False
+        name = cb.currentText().split("  —")[0]
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle("VTuber")
+        box.setText(f"«{name}» necesita una GPU NVIDIA y esta PC no tiene.")
+        box.setInformativeText(f"Cambia «{where}» a «Automático» o a la opción sin GPU, o créalo en la PC con "
+                               "la RTX.")
+        auto = box.addButton("Usar Automático", QMessageBox.AcceptRole)
+        box.addButton("Cerrar", QMessageBox.RejectRole)
+        box.exec()
+        if box.clickedButton() is auto:
+            cb.setCurrentIndex(0)
+            return False
+        return True
+
     def _card(self, groups: list[str]) -> ReqCard:
         c = ReqCard(self, groups)
         self.cards.append(c)
@@ -312,6 +353,8 @@ class VtuberPage(QWidget):
         self.vt_count.setValue(int(self.settings.value("vt_count", 1)))
         self.vt_count.setSuffix(" opción(es)")
         dl.addRow("Dibujar", self.vt_count)
+        self.vt_draw = self._model_combo(DRAW_MODELS, "vt_draw")
+        dl.addRow("IA para dibujar", self.vt_draw)
         self.vt_seed = QSpinBox()
         self.vt_seed.setRange(0, 2_000_000_000)
         self.vt_seed.setValue(int(self.settings.value("vt_seed", 1234)))
@@ -452,6 +495,10 @@ class VtuberPage(QWidget):
         s3 = QVBoxLayout(step3)
         self.card3d = self._card(["rig3d", "shape", "draw"])
         s3.addWidget(self.card3d)
+        ai = QFormLayout()
+        self.vt_shape = self._model_combo(SHAPE_MODELS, "vt_shape")
+        ai.addRow("IA para el 3D", self.vt_shape)
+        s3.addLayout(ai)
         self.cpu_note = QLabel("")
         self.cpu_note.setWordWrap(True)
         s3.addWidget(self.cpu_note)
@@ -640,11 +687,14 @@ class VtuberPage(QWidget):
             return
         if self._blocked(self.card2d, "dibujar tu personaje y convertirlo en VTuber 2D"):
             return
+        if self._needs_gpu_blocked(self.vt_draw, DRAW_MODELS, "IA para dibujar"):
+            return
         s = self.settings
         s.setValue("vt_prompt", prompt)
         s.setValue("vt_count", self.vt_count.value())
         job = self.win._submit("vtuber_character", {"prompt": prompt, "count": self.vt_count.value(),
-                                                    "seed": self.vt_seed.value()})
+                                                    "seed": self.vt_seed.value(),
+                                                    "model": self.vt_draw.currentData()})
         if job:
             self.pending_chars[job["id"]] = True
             self.vt_seed.setValue(self.vt_seed.value() + self.vt_count.value())  # la próxima vez, otras caras
@@ -757,6 +807,8 @@ class VtuberPage(QWidget):
             params["from_mesh"] = True
         if self._blocked(self.card3d, "crear el avatar 3D"):
             return
+        if mode != 2 and self._needs_gpu_blocked(self.vt_shape, SHAPE_MODELS, "IA para el 3D"):
+            return
         if not (self.req or {}).get("gpu") and mode != 2 and QMessageBox.question(
                 self, "VTuber", "Esta PC no tiene GPU NVIDIA: el avatar 3D tardará 10-20 minutos y saldrá simple "
                 "(cara borrosa). En la PC con la RTX sale mucho mejor.\n\n¿Crearlo igual aquí?") != QMessageBox.Yes:
@@ -770,7 +822,7 @@ class VtuberPage(QWidget):
         s.setValue("vt_commercial", "true" if w.vt_commercial.isChecked() else "false")
         params.update(title=title, author=w.vt_author.text().strip(), height=w.vt_height.value(),
                       hair_chains=w.vt_hair.value(), commercial=w.vt_commercial.isChecked(),
-                      seed=self.vt_seed.value())
+                      seed=self.vt_seed.value(), shape=self.vt_shape.currentData())
         job = w._submit("vtuber3d", params, files)
         if job:
             self.pending_3d.add(job["id"])
