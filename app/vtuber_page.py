@@ -242,12 +242,35 @@ class VtuberPage(QWidget):
         rl.addWidget(self.models_empty)
         self.models = QListWidget()
         self.models.currentItemChanged.connect(self._on_model_selected)
-        rl.addWidget(self.models, 1)
-        self.preview = QLabel()
+        self.models.setMaximumHeight(150)
+        rl.addWidget(self.models)
+        self.preview = QLabel()  # miniatura de los avatares 3D (los 2D ya se ven en el visor)
         self.preview.setAlignment(Qt.AlignCenter)
         self.preview.setFixedHeight(180)
         self.preview.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.preview.hide()
         rl.addWidget(self.preview)
+        from PySide6.QtWidgets import QScrollArea
+
+        from app.vtuber_look import LookPanel
+
+        self.look_box = QGroupBox("Apariencia")
+        lb = QVBoxLayout(self.look_box)
+        self.look_panel = LookPanel()
+        self.look_panel.changed.connect(self._on_look)
+        lb.addWidget(self.look_panel)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setWidget(self.look_box)
+        self.look_scroll = scroll
+        scroll.hide()
+        rl.addWidget(scroll, 1)
+        self.look_hint = QLabel("Elige un VTuber 2D para cambiarle la piel, el pelo, los ojos o la ropa.")
+        self.look_hint.setWordWrap(True)
+        self.look_hint.setObjectName("muted")
+        rl.addWidget(self.look_hint)
+        rl.addStretch(0)
         row = QHBoxLayout()
         self.btn_folder = QPushButton("Abrir carpeta")
         self.btn_folder.clicked.connect(self._open_folder)
@@ -944,7 +967,8 @@ class VtuberPage(QWidget):
             self.load_vrm(self.win.api.file_url(outs["vrm"]))
             prev = outs.get("concept") or outs.get("image")
         self.preview.clear()
-        if prev:
+        self.preview.setVisible("rig" not in outs)
+        if prev and "rig" not in outs:
             try:
                 pm = QPixmap()
                 pm.loadFromData(self.win.api.client.get(self.win.api.file_url(prev), timeout=10).content)
@@ -957,10 +981,33 @@ class VtuberPage(QWidget):
     def rig_url(self, bg: str | None = None) -> str:
         base = self.win.server_url.rstrip("/")
         rig = quote(f"{base}/files/{self.current_rig}", safe=":/")
-        return f"{base}/viewer/vtuber2d.html?rig={rig}&bg={quote(bg or self._bg_param())}"
+        url = f"{base}/viewer/vtuber2d.html?rig={rig}&bg={quote(bg or self._bg_param())}"
+        look = {k: v for k, v in self._look().items() if v not in (None, False)}
+        return url + (f"&look={quote(json.dumps(look, separators=(',', ':')))}" if look else "")
+
+    # ------------------------------------------------------------------ paleta
+    def _look_key(self) -> str | None:
+        return f"vt_look/{self.current_rig.split('/')[0]}" if self.current_rig else None
+
+    def _look(self) -> dict:
+        key = self._look_key()
+        try:
+            return json.loads(str(self.settings.value(key, "{}"))) if key else {}
+        except ValueError:
+            return {}
+
+    def _on_look(self, look: dict):
+        key = self._look_key()
+        if not key or self.mode != "2d":
+            return
+        self.settings.setValue(key, json.dumps(look))
+        self.view.run_js(f"window.vt && vt.setLook({json.dumps(look)})")
 
     def load_rig(self, rel: str):
         self.mode, self.current_rig, self.current_vrm = "2d", rel, None
+        self.look_panel.set_look(self._look())
+        self.look_scroll.show()
+        self.look_hint.hide()
         self.btn_save_vrm.hide()
         self.btn_snapshot.show()
         self.view_label.setText(f"Modelo: VTuber 2D ({rel.split('/')[0]}) · rueda = zoom, arrastrar = mover")
@@ -978,6 +1025,8 @@ class VtuberPage(QWidget):
 
     def load_vrm(self, url: str):
         self.mode, self.current_vrm, self.current_rig = "3d", url, None
+        self.look_scroll.hide()
+        self.look_hint.show()
         self.btn_save_vrm.setVisible(bool(self.current_vrm_rel))
         self.btn_snapshot.hide()
         self.view_label.setText("Modelo: avatar 3D (.vrm) · en «En vivo» lo mueves con tu cámara")
@@ -1044,6 +1093,7 @@ class VtuberPage(QWidget):
     def _on_page_event(self, data: dict):
         if data.get("type") == "vtuber_ready":
             self._push_settings()
+            self.look_panel.set_zones(bool(data.get("zones")))
         elif data.get("type") == "vtuber_expression":
             b = self.expr_btns.get(data.get("name"))
             if b:

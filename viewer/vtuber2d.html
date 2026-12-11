@@ -69,10 +69,48 @@ setBackground(Q.get("bg") || "grid");
 const VS = `#version 300 es
 in vec2 aPos; in vec2 aUV; uniform vec4 uView; out vec2 vUV;
 void main(){ vUV = aUV; vec2 p = aPos * uView.xy + uView.zw; gl_Position = vec4(p.x, -p.y, 0., 1.); }`;
+// Paleta: cada capa puede traer un mapa de zonas (R piel, G pelo, B ropa). El color nuevo conserva las
+// sombras y los brillos del dibujo: se escala por la luminosidad respecto al color original de la zona.
 const FS = `#version 300 es
-precision mediump float; in vec2 vUV; uniform sampler2D uTex; uniform float uAlpha; uniform float uCut;
-uniform vec3 uTint; out vec4 o;
-void main(){ vec4 c = texture(uTex, vUV); if (c.a < uCut) discard; o = vec4(c.rgb * uTint, c.a) * uAlpha; }`;
+precision highp float; in vec2 vUV; uniform sampler2D uTex; uniform sampler2D uMat; uniform float uAlpha;
+uniform float uCut; uniform vec3 uTint; uniform int uMode; uniform vec3 uRef[4]; uniform vec3 uTgt[4];
+uniform float uOn[4]; uniform vec3 uCircle; uniform vec3 uStreak; uniform float uStreakAmt; uniform vec4 uRect; uniform float uScale;
+out vec4 o;
+float lum(vec3 c){ return dot(c, vec3(0.299, 0.587, 0.114)); }
+vec3 recolor(vec3 c, vec3 ref, vec3 tgt){
+  float lr = max(lum(ref), 0.02), l = lum(c);
+  if (l <= lr) return tgt * (l / lr);
+  return mix(tgt, vec3(1.0), clamp((l - lr) / max(1.0 - lr, 0.02), 0.0, 1.0));
+}
+float h1(float x){ return fract(sin(x * 127.1) * 43758.5453); }
+float n1(float x){ float i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f); return mix(h1(i), h1(i + 1.0), f); }
+void main(){
+  vec4 c = texture(uTex, vUV); if (c.a < uCut) discard;
+  vec3 rgb = c.rgb / max(c.a, 0.001);
+  if (uMode == 1) {
+    vec3 w = texture(uMat, vUV).rgb;
+    vec3 hairC = recolor(rgb, uRef[1], uTgt[1]);
+    if (uStreakAmt > 0.0) {   // rayitos: mechones finos que siguen el pelo de arriba abajo
+      vec2 p = (uRect.xy + vUV * uRect.zw) / uScale;
+      float x = p.x * 150.0 + sin(p.y * 7.0) * 3.0 + n1(p.y * 2.5) * 4.0;
+      float s = smoothstep(1.0 - uStreakAmt, 1.0 - uStreakAmt + 0.12, n1(x)) * smoothstep(0.0, 0.25, n1(x * 0.21 + 7.0));
+      hairC = mix(hairC, recolor(rgb, uRef[1], uStreak), s);
+    }
+    vec3 outc = rgb;
+    outc = mix(outc, recolor(rgb, uRef[0], uTgt[0]), w.r * uOn[0]);
+    outc = mix(outc, hairC, w.g * max(uOn[1], step(0.001, uStreakAmt)));
+    outc = mix(outc, recolor(rgb, uRef[2], uTgt[2]), w.b * uOn[2]);
+    rgb = outc;
+  } else if (uMode == 2) {
+    float w = 1.0;
+    if (uCircle.z > 0.0) {   // iris: sólo dentro del círculo, no la sombra de alrededor
+      vec2 p = uRect.xy + vUV * uRect.zw;
+      w = 1.0 - smoothstep(uCircle.z * 0.95, uCircle.z * 1.2, distance(p, uCircle.xy));
+    }
+    rgb = mix(rgb, recolor(rgb, uRef[3], uTgt[3]), w);
+  }
+  o = vec4(rgb * uTint * c.a, c.a) * uAlpha;
+}`;
 
 function compile(type, src) {
   const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
@@ -90,7 +128,8 @@ function initGL() {
   gl.useProgram(prog);
   prog.aPos = gl.getAttribLocation(prog, "aPos");
   prog.aUV = gl.getAttribLocation(prog, "aUV");
-  for (const u of ["uView", "uTex", "uAlpha", "uCut", "uTint"]) prog[u] = gl.getUniformLocation(prog, u);
+  for (const u of ["uView", "uTex", "uAlpha", "uCut", "uTint", "uMat", "uMode", "uRef", "uTgt", "uOn", "uStreak",
+                   "uStreakAmt", "uRect", "uScale", "uCircle"]) prog[u] = gl.getUniformLocation(prog, u);
   gl.enable(gl.BLEND);
   gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
   gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
@@ -157,6 +196,7 @@ function makeCavity(lip) {
 async function load(url) {
   const r = await fetch(url);
   if (!r.ok) throw new Error("No se pudo leer " + url);
+  cavity = null;
   rig = await r.json();
   base = url.slice(0, url.lastIndexOf("/") + 1);
   if (!gl) initGL();
@@ -167,6 +207,7 @@ async function load(url) {
     const [cols, rows] = dense[p.group] || [10, 10];
     const m = grid(p.x, p.y, p.w, p.h, cols, rows);
     Object.assign(m, p, { tex: texture(img) });
+    if (p.mat) m.matTex = texture(await loadImage(base + p.mat));
     m.weights = headWeights(m);
     parts.push(m);
   }
@@ -177,7 +218,7 @@ async function load(url) {
   physics.reset();
   document.getElementById("msg").style.display = "none";
   resize();
-  send({ type: "vtuber_ready", parts: parts.length, width: rig.width, height: rig.height });
+  send({ type: "vtuber_ready", parts: parts.length, width: rig.width, height: rig.height, zones: parts.some((m) => m.matTex), colors: rig.colors });
 }
 
 // Cuánto sigue cada vértice a la cabeza (1 en la cabeza, 0 en el cuerpo, suave en el cuello).
@@ -366,8 +407,44 @@ function setView() {
   gl.uniform4f(prog.uView, 2 * s / viewW, 2 * s / viewH, 2 * ox / viewW - 1, 2 * oy / viewH - 1);
 }
 
+// ------------------------------------------------------------------ paleta (piel, pelo, rayitos, ojos, cejas, ropa)
+const LOOK = { skin: null, hair: null, cloth: null, eyes: null, brows: null, streaks: false,
+               streakColor: "#e8c46a", streakAmount: 0.25 };
+function hexRgb(h) { if (!h) return null; const n = parseInt(String(h).replace("#", ""), 16);
+  return [(n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255]; }
+function refOf(k, fb) { const c = rig && rig.colors && rig.colors[k]; return c ? c.map((v) => v / 255) : fb; }
+function setLook(o) {
+  Object.assign(LOOK, o || {});
+  send({ type: "vtuber_look", look: LOOK, zones: parts.some((m) => m.matTex) });
+}
+if (Q.get("look")) { try { Object.assign(LOOK, JSON.parse(Q.get("look"))); } catch (e) { /* enlace viejo */ } }
+function lookUniforms(m) {
+  const ref = [refOf("skin", [0.8, 0.7, 0.65]), refOf("hair", [0.3, 0.25, 0.25]), refOf("cloth", [0.5, 0.5, 0.5]),
+               [0.5, 0.5, 0.5]];
+  const tgt = [hexRgb(LOOK.skin), hexRgb(LOOK.hair), hexRgb(LOOK.cloth), null];
+  let mode = 0;
+  if (m.matTex) mode = 1;
+  else if (m.part === "iris" && LOOK.eyes) { mode = 2; ref[3] = refOf("eyes", [0.35, 0.25, 0.2]); tgt[3] = hexRgb(LOOK.eyes); }
+  else if (m.group === "brow" && (LOOK.brows || LOOK.hair)) {
+    mode = 2; ref[3] = refOf("brows", ref[1]); tgt[3] = hexRgb(LOOK.brows || LOOK.hair);
+  }
+  gl.uniform1i(prog.uMode, mode);
+  if (!mode) return;
+  gl.uniform3fv(prog.uRef, ref.flat());
+  gl.uniform3fv(prog.uTgt, tgt.map((t, i) => t || ref[i]).flat());
+  gl.uniform1fv(prog.uOn, tgt.map((t) => (t ? 1 : 0)));
+  gl.uniform3fv(prog.uStreak, hexRgb(LOOK.streakColor) || [0.9, 0.8, 0.4]);
+  gl.uniform1f(prog.uStreakAmt, LOOK.streaks && mode === 1 ? clamp(LOOK.streakAmount, 0.05, 0.9) : 0);
+  gl.uniform4f(prog.uRect, m.x, m.y, m.w, m.h);
+  gl.uniform1f(prog.uScale, rig.height);
+  const ir = m.part === "iris" && rig.eyes && rig.eyes[m.eye] && rig.eyes[m.eye].iris;
+  gl.uniform3f(prog.uCircle, ir ? ir[0] : 0, ir ? ir[1] : 0, ir ? ir[2] : 0);
+  if (m.matTex) { gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, m.matTex); gl.uniform1i(prog.uMat, 1); }
+}
+
 function drawMesh(m, alpha = 1, cut = 0.003, tint = [1, 1, 1]) {
   gl.bindVertexArray(m.vao);
+  lookUniforms(m);
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, m.tex);
   gl.uniform1i(prog.uTex, 0); gl.uniform1f(prog.uAlpha, alpha); gl.uniform1f(prog.uCut, cut);
   gl.uniform3f(prog.uTint, tint[0], tint[1], tint[2]);
@@ -377,7 +454,7 @@ function drawMesh(m, alpha = 1, cut = 0.003, tint = [1, 1, 1]) {
 let lastT = performance.now(), fpsN = 0, fpsT = 0, fps = 0;
 function frame(now) {
   requestAnimationFrame(frame);
-  if (!rig) return;
+  if (!rig || !cavity) return;   // aún cargando capas
   const dt = Math.min(0.05, (now - lastT) / 1000); lastT = now;
   const t = now / 1000;
   applyTracking();
@@ -453,6 +530,8 @@ window.vt = {
   setMany: (o) => { for (const k in o) window.vt.set(k, o[k]); },
   setExpression: (name, w = 1) => { S.expression = name in EXPR ? name : "neutral"; S.exprWeight = w; send({ type: "vtuber_expression", name: S.expression }); },
   setBackground,
+  setLook,
+  look: () => ({ ...LOOK }),
   snapshot: () => canvas.toDataURL("image/png"),
   state: () => ({ P, S, tracking: S.tracking, fps }),
 };

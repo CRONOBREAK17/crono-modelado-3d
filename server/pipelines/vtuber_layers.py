@@ -402,15 +402,53 @@ def build(image_path: Path, out_dir: Path, progress=lambda f, m: None) -> dict:
     progress(0.75, "Separando ojos, iris, pestañas, cejas y boca")
     parts = []
 
-    def add(name, rgb_, a_, group, depth, z, **extra):
+    def add(name, rgb_, a_, group, depth, z, mat=None, **extra):
         p = _save_part(parts_dir, name, rgb_, a_)
         if p:
             p.update(group=group, depth=depth, z=z, **extra)
+            if mat is not None:  # mapa de zonas para cambiar colores: R piel, G pelo, B ropa
+                x, y = p["x"], p["y"]
+                crop = (np.clip(mat[y:y + p["h"], x:x + p["w"]], 0, 1) * 255).astype(np.uint8)
+                Image.fromarray(crop, "RGB").save(parts_dir / f"{name}_zonas.png")
+                p["mat"] = f"parts/{name}_zonas.png"
             parts.append(p)
         return p
 
-    add("cuerpo", body_rgb, body_alpha, "body", 0.0, 0)
-    add("cara", face_rgb, face_alpha, "head", 1.0, 10)
+    # Zonas para la paleta (piel, pelo, ropa). Se calculan sobre la imagen original y se ajustan por capa:
+    # bajo la cabeza el cuerpo se rellenó con pelo; la cara limpia es toda piel.
+    # Piel = color de piel unido a la cara (cuello, escote); el mismo color suelto (pelo claro) es pelo.
+    lab_img = _lab(rgb)
+    d_skin = _delta(lab_img, A["skin_lab"])
+    sk = (d_skin < 22) & A["fg"]
+    yy, xx = np.mgrid[0:h, 0:w]
+    fcx, fw_, chin = A["face_c"][0], A["face_w"], A["chin_y"]
+    # Bajo la barbilla, en el centro, hay cuello, escote o ropa, no pelo; arriba de la barbilla la
+    # capa del cuerpo queda tapada por la cara, así que allí la piel no hace falta.
+    chest = (yy > chin - 0.05 * A["face_h"]) & (np.abs(xx - fcx) < 0.5 * fw_)
+    core = _components_touching(_erode(sk & chest, 1), _dilate(A["oval"], 3) | (chest & (yy < chin + 0.3 * A["face_h"])))
+    core = _dilate(core, 1) & sk & (yy > chin - 0.05 * A["face_h"])
+    hair_like = (A["hair"] | sk | (_delta(lab_img, np.asarray(A["hair_lab"])) < 22)) & A["fg"] & ~core & ~chest
+    hair_w = _feather(hair_like, 1.0)
+    skin_w = _feather(core, 1.0) * (1 - hair_w)
+    cloth_w = np.clip(1 - skin_w - hair_w, 0, 1) * A["fg"] * ~_dilate(A["head"], 2)
+    body_mat = np.dstack([skin_w, hair_w, cloth_w])
+    body_mat[body_hole] = (0, 1, 0)
+    # Cara limpia: piel, salvo los mechones que quedaron dentro del óvalo (los huecos de ojos y boca se
+    # rellenaron con piel).
+    eyes_top = min((e["box"][1] for e in A["eyes"].values()), default=A["face_c"][1])
+    d_hair = _delta(lab_img, np.asarray(A["hair_lab"]))
+    forehead = (yy < eyes_top - 0.02 * A["face_h"]) & (d_hair < d_skin)  # flequillo claro (rubio, blanco)
+    face_hair = _feather((A["hair"] | forehead) & A["oval"] & ~face_hole, 1.0)
+    face_mat = np.dstack([1 - face_hair, face_hair, np.zeros_like(face_hair)]).astype(np.float32)
+    hair_mat = np.zeros((h, w, 3), np.float32)
+    hair_mat[..., 1] = 1
+
+    def ref(mask, fallback):
+        px = rgb[mask & A["fg"]]
+        return (np.median(px, 0) if len(px) > 30 else np.asarray(fallback)).tolist()
+
+    add("cuerpo", body_rgb, body_alpha, "body", 0.0, 0, mat=body_mat)
+    add("cara", face_rgb, face_alpha, "head", 1.0, 10, mat=face_mat)
     eye_meta = {}
     for side, e in A["eyes"].items():
         m = e["mask"]
@@ -438,7 +476,13 @@ def build(image_path: Path, out_dir: Path, progress=lambda f, m: None) -> dict:
         add(f"ceja_{side}", rgb, _feather(b["mask"], 0.7) * alpha, "brow", 1.25, 23, brow=side)
         brow_meta[side] = dict(box=list(b["box"]))
     add("boca", rgb, _feather(A["mouth"], 0.8) * alpha, "mouth", 1.25, 24)
-    add("pelo_delante", rgb, _feather(A["hair_front"], 0.8) * alpha, "hair", 1.45, 30)
+    add("pelo_delante", rgb, _feather(A["hair_front"], 0.8) * alpha, "hair", 1.45, 30, mat=hair_mat)
+    iris_any = np.zeros((h, w), bool)
+    for e in A["eyes"].values():
+        iris_any |= e["iris"]
+    brow_any = np.zeros((h, w), bool)
+    for b in A["brows"].values():
+        brow_any |= b["mask"]
 
     progress(0.9, "Guardando el modelo")
     fc, fw, fh = A["face_c"], A["face_w"], A["face_h"]
@@ -450,7 +494,9 @@ def build(image_path: Path, out_dir: Path, progress=lambda f, m: None) -> dict:
         eyes=eye_meta, brows=brow_meta,
         mouth=dict(center=list(A["mouth_c"]), width=A["mouth_w"], box=list(A["mouth_box"]),
                    lip=np.asarray(A["lip"]).tolist()),
-        colors=dict(skin=np.asarray(A["skin"]).tolist(), hair=hair_rgb.tolist()),
+        colors=dict(skin=np.asarray(A["skin"]).tolist(), hair=ref(hair_like, hair_rgb),
+                    cloth=ref(cloth_w > 0.6, [128, 128, 128]), eyes=ref(iris_any, [90, 60, 40]),
+                    brows=ref(brow_any, hair_rgb)),
         landmarks=lm[:468].round(1).tolist(),
     )
     (out_dir / "rig.json").write_text(json.dumps(rig, ensure_ascii=False), encoding="utf-8")

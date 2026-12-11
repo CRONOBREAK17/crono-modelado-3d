@@ -115,3 +115,18 @@ def test_gpu_only_models_explain_on_cpu(tmp_path, monkeypatch):
         P.vtuber_character(Ctx(), {"prompt": "chica", "model": "animagine"})
     with pytest.raises(RuntimeError, match="Hunyuan3D 2.1 necesita una GPU NVIDIA"):
         P.vtuber3d(Ctx(), {"prompt": "chica", "shape": "hunyuan21"})
+
+
+def test_layers_save_color_zones(tmp_path):
+    """Las capas de cuerpo, cara y pelo traen su mapa de zonas para la paleta."""
+    from server.pipelines import vtuber_layers as V
+
+    if not V.ready():
+        pytest.skip("Falta MediaPipe o face_landmarker.task")
+    from pathlib import Path
+
+    rig = V.build(Path(__file__).parent / "data" / "vtuber_face.png", tmp_path)
+    mats = {p["id"]: p.get("mat") for p in rig["parts"]}
+    assert mats.get("cuerpo") and mats.get("cara")
+    assert all((tmp_path / m).exists() for m in mats.values() if m)
+    assert {"skin", "hair", "cloth", "eyes", "brows"} <= set(rig["colors"])
