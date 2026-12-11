@@ -312,12 +312,14 @@ class MainWindow(QMainWindow):
 
     def _start_local_server(self):
         DATA_DIR.mkdir(parents=True, exist_ok=True)
-        if not FROZEN:
-            cmd = [sys.executable, "-m", "server.main"]
-        elif VENV_PY.exists() and GPU_MARKER.exists():
+        # El servidor corre con el entorno que tiene el motor de IA, también al abrir la app con
+        # «Iniciar CRONO 3D.bat» (.venv sin torch): si no, todo saldría como «falta» aunque esté descargado.
+        if VENV_PY.exists() and GPU_MARKER.exists():
             cmd = [str(VENV_PY), "-m", "server.main"]  # motor de IA instalado
         elif CPU_PY.exists() and CPU_MARKER.exists():
             cmd = [str(CPU_PY), "-m", "server.main"]  # motor de IA en CPU (sin NVIDIA)
+        elif not FROZEN:
+            cmd = [sys.executable, "-m", "server.main"]
         else:
             cmd = None
         if cmd:
