@@ -1,7 +1,7 @@
 ﻿# Instala desde internet los programas que el motor de IA necesita (no los modelos):
 #   git   Git
 #   vs    Visual Studio 2022 Build Tools con C++ (para compilar las extensiones de textura)
-#   cuda  CUDA Toolkit 12.4
+#   cuda  CUDA Toolkit 12.6 (la 12.4 no acepta el MSVC 14.4x de las Build Tools 2022 actuales)
 # Usa winget (viene con Windows 10/11). Windows puede pedir permiso de administrador en cada uno.
 # Salta lo que ya está instalado. La app lo lanza desde Requisitos -> «Instalar lo básico».
 #
@@ -28,8 +28,12 @@ function Has-VS {
 function Has-Cuda {
     Refresh-Path
     if (Get-Command nvcc -ErrorAction SilentlyContinue) { return $true }
-    [bool](Get-ChildItem "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.4\bin\nvcc.exe" -ErrorAction SilentlyContinue)
+    [bool](Get-ChildItem "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.*\bin\nvcc.exe" -ErrorAction SilentlyContinue)
 }
+# Sólo lo necesario para compilar (sin el driver de pantalla: no se toca el driver que ya tiene la PC).
+$CudaParts = "nvcc cudart cublas cublas_dev cufft cufft_dev curand curand_dev cusolver cusolver_dev cusparse " +
+             "cusparse_dev nvrtc nvrtc_dev nvtx nvjitlink thrust cupti cuda_profiler_api visual_studio_integration"
+$CudaArgs = "-s " + (($CudaParts -split " " | ForEach-Object { "${_}_12.6" }) -join " ")
 function Winget-Install([string]$id, [string[]]$extra) {
     $wa = @("install", "--id", $id, "-e", "--accept-package-agreements", "--accept-source-agreements",
               "--disable-interactivity") + $extra
@@ -66,13 +70,13 @@ if ($Items -contains "vs") {
 }
 
 if ($Items -contains "cuda") {
-    Step "CUDA Toolkit 12.4"
+    Step "CUDA Toolkit 12.6"
     if (Has-Cuda) { Write-Host "Ya está instalado." }
     else {
-        Write-Host "Descarga ~3 GB; puede tardar 10-20 minutos."
-        $ok = Winget-Install "Nvidia.CUDA" @("--version", "12.4", "--silent")
-        if (-not $ok -or -not (Has-Cuda)) { Fail "No se pudo instalar CUDA 12.4." }
-        Write-Host "CUDA 12.4 instalado."
+        Write-Host "Descarga ~3 GB; puede tardar 10-20 minutos. No cambia el driver de la tarjeta."
+        $ok = Winget-Install "Nvidia.CUDA" @("--version", "12.6", "--override", $CudaArgs)
+        if (-not $ok -or -not (Has-Cuda)) { Fail "No se pudo instalar CUDA 12.6." }
+        Write-Host "CUDA 12.6 instalado."
     }
 }
 
