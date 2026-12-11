@@ -125,6 +125,7 @@ QPushButton#primary {{ background:{grad}; color:#ffffff; font-weight:600; font-s
 QPushButton#primary:hover {{ color:#ffffff; border:1px solid rgba(255,255,255,0.65); }}
 QPushButton#primary:pressed {{ padding-top:12px; padding-bottom:10px; }}
 QPushButton#chip {{ border-radius:14px; padding:5px 12px; font-size:9pt; }}
+QPushButton#chip:checked {{ background:{grad}; color:#ffffff; border:none; font-weight:600; }}
 
 QToolButton {{ background:transparent; border:1px solid transparent; border-radius:10px; padding:6px 12px; }}
 QToolButton:hover {{ background:{p['hover']}; color:{p['accent']}; }}

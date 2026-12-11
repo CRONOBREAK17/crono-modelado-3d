@@ -1,24 +1,28 @@
-"""Estudio VTuber: apartado propio para crear y usar avatares VTuber.
+"""Estudio VTuber: apartado propio para crear y usar avatares VTuber, paso a paso.
 
-  · Crear 2D: describe tu personaje (la IA lo dibuja) o sube una imagen de frente, y se convierte en un
-    modelo por capas que parpadea, respira, mueve el pelo, gira la cabeza y habla (vtuber2d.html).
-  · Avatar 3D: convierte el modelo 3D actual en un .vrm (esqueleto, física del pelo y expresiones) y
-    pruébalo aquí mismo en vivo.
-  · En vivo: cámara (cara) y micrófono (boca) con MediaPipe en tu PC, expresiones con teclas 1-7, fondo
-    transparente o verde y un enlace para usarlo en OBS como «Fuente de navegador».
+  · VTuber 2D (cualquier PC): describes tu personaje y la IA lo dibuja, o subes una imagen de frente;
+    se separa en capas y queda listo para moverse (parpadea, respira, mueve el pelo, gira y habla).
+  · Avatar 3D (.vrm): necesita el CUERPO ENTERO en 3D. Se crea desde una descripción, una imagen de cuerpo
+    entero o el modelo 3D actual, y se le pone esqueleto, física del pelo y expresiones.
+  · En vivo: cámara (cara) y micrófono (boca) en tu PC, expresiones con teclas 1-7, fondo transparente o
+    verde y un enlace para OBS.
+
+Antes de cada paso la página pregunta al servidor qué tiene (/vtuber/check) y lo muestra: qué falta, para
+qué sirve y un botón a Requisitos. Así ningún botón falla sin explicar por qué.
 """
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from urllib.parse import quote
 
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication, QPixmap
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QLabel,
-    QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
-    QSlider, QSpinBox, QSplitter, QTabWidget, QToolButton, QVBoxLayout, QWidget,
+    QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QGridLayout, QGroupBox,
+    QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton,
+    QSizePolicy, QSlider, QSpinBox, QSplitter, QStackedWidget, QTabWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
 EXPRESSIONS = [("neutral", "Normal", "1"), ("alegre", "Alegre", "2"), ("enojado", "Enojado", "3"),
@@ -26,6 +30,7 @@ EXPRESSIONS = [("neutral", "Normal", "1"), ("alegre", "Alegre", "2"), ("enojado"
                ("dormido", "Dormido", "7")]
 BACKGROUNDS = [("Degradado", "grid"), ("Transparente (OBS)", "transparent"), ("Verde (chroma)", "green"),
                ("Azul (chroma)", "blue"), ("Color…", "color")]
+AVATAR_KINDS = ("vtuber", "vtuber3d")
 
 
 class ImageChoice(QToolButton):
@@ -43,15 +48,81 @@ class ImageChoice(QToolButton):
                            "QToolButton:checked{border:2px solid #a78bfa;}")
 
 
+class ReqCard(QFrame):
+    """Lo que hace falta para un paso: ✓ lo que ya tienes, ✗ lo que falta y para qué sirve."""
+
+    def __init__(self, page, groups: list[str]):
+        super().__init__()
+        self.page, self.groups = page, groups
+        self.setObjectName("card")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(12, 10, 12, 10)
+        self.head = QLabel()
+        self.head.setWordWrap(True)
+        self.body = QLabel()
+        self.body.setWordWrap(True)
+        self.body.setTextFormat(Qt.RichText)
+        self.btn = QPushButton("Ir a Requisitos a descargarlo")
+        self.btn.clicked.connect(lambda: page.win.show_page("req"))
+        lay.addWidget(self.head)
+        lay.addWidget(self.body)
+        lay.addWidget(self.btn)
+        self.refresh()
+
+    def set_groups(self, groups: list[str]):
+        self.groups = groups
+        self.refresh()
+
+    def missing(self) -> list[str]:
+        return [i["name"] for i in self.items() if i["required"] and not i["ok"]]
+
+    def items(self) -> list[dict]:
+        req = self.page.req or {}
+        seen, out = set(), []
+        for g in self.groups:
+            for it in req.get(g, []):
+                if it["name"] not in seen:
+                    seen.add(it["name"])
+                    out.append(it)
+        return out
+
+    def refresh(self):
+        items = self.items()
+        if self.page.req is None:
+            self.head.setText("Revisando lo que tienes instalado…")
+            self.body.setText("")
+            self.btn.hide()
+            return
+        miss = self.missing()
+        if miss:
+            self.head.setText(f"<b style='color:#ff7a90'>Falta descargar {len(miss)} cosa(s) para este paso</b>")
+        else:
+            self.head.setText("<b style='color:#5ee6a8'>Tienes todo lo necesario ✓</b>")
+        rows = []
+        for it in items:
+            if it["ok"]:
+                rows.append(f"<span style='color:#5ee6a8'>✓</span> {it['name']}")
+            elif it["required"]:
+                rows.append(f"<span style='color:#ff7a90'>✗ {it['name']}</span> — <i>para {it['why']}</i>")
+            else:
+                rows.append(f"<span style='color:#f5c86b'>○ {it['name']}</span> — <i>opcional: {it['why']}</i>")
+        self.body.setText("<br>".join(rows))
+        self.btn.setVisible(bool(miss) or any(not i["ok"] for i in items))
+
+
 class VtuberPage(QWidget):
     def __init__(self, win):
         super().__init__()
         self.win = win
         self.settings = win.settings
-        self.pending_chars: set[str] = set()
+        self.req: dict | None = None
+        self.cards: list[ReqCard] = []
+        self.pending_chars: dict[str, bool] = {}   # trabajo de dibujo -> convertir solo al terminar
         self.pending_rigs: set[str] = set()
+        self.pending_3d: set[str] = set()
         self.current_rig: str | None = None      # ruta relativa de rig.json en el servidor
-        self.current_vrm: str | None = None      # URL del .vrm en vivo (3D)
+        self.current_vrm: str | None = None      # URL del .vrm en el visor
+        self.current_vrm_rel: str | None = None  # ruta relativa del .vrm en el servidor
         self.mode = "2d"
         self.chosen_source: str | None = None    # "<trabajo>/<salida>" de la imagen elegida
         self.tracking = False
@@ -68,15 +139,15 @@ class VtuberPage(QWidget):
 
         self.tabs = QTabWidget()
         self.tabs.setMinimumWidth(420)
-        self.tabs.addTab(self.win._page(self._tab_2d(), "VTUBER 2D", "Tu personaje, vivo",
-                                        "De una imagen de frente a un modelo por capas que parpadea, respira, "
-                                        "mueve el pelo, gira la cabeza y habla. Todo en tu PC."), "Crear 2D")
-        self.tabs.addTab(self.win._page(self._tab_3d(), "VTUBER 3D", "Avatar VRM",
-                                        "Convierte el modelo 3D actual en un avatar .vrm y pruébalo en vivo."),
-                         "Avatar 3D")
+        self.tabs.addTab(self.win._page(self._tab_2d(), "VTUBER 2D · FUNCIONA SIN GPU", "Tu VTuber 2D en 2 pasos",
+                                        "Un personaje dibujado que parpadea, respira, mueve el pelo, gira la cabeza "
+                                        "y habla. Lo más rápido para empezar a hacer stream."), "1 · VTuber 2D")
+        self.tabs.addTab(self.win._page(self._tab_3d(), "VTUBER 3D · MEJOR CON GPU", "Avatar 3D (.vrm)",
+                                        "Un personaje 3D de cuerpo entero con esqueleto y expresiones, para "
+                                        "VSeeFace, Warudo o VNyan."), "2 · Avatar 3D")
         self.tabs.addTab(self.win._page(self._tab_live(), "EN VIVO", "Cámara, micrófono y OBS",
                                         "Tu cara mueve al avatar y tu voz su boca. Expresiones con teclas 1-7."),
-                         "En vivo")
+                         "3 · En vivo")
         left = QWidget()
         left.setObjectName("pane")
         left.setAttribute(Qt.WA_StyledBackground, True)
@@ -90,9 +161,12 @@ class VtuberPage(QWidget):
         self.view.set_background(QColor("#0d0b16"))
         self.view.pageEvent.connect(self._on_page_event)
         self.view.loadFinished.connect(lambda ok: ok and self._push_settings())
-        self.view.setHtml("<body style='background:#0d0b16;color:#8f88c2;font:14px Segoe UI;display:flex;"
-                          "align-items:center;justify-content:center;height:95vh;text-align:center'>"
-                          "Crea un personaje o elige uno de «Mis VTubers»</body>")
+        self.view.setHtml("<body style='background:#0d0b16;color:#8f88c2;font:15px Segoe UI;display:flex;"
+                          "align-items:center;justify-content:center;height:95vh;text-align:center;line-height:1.7'>"
+                          "<div><b style='font-size:20px;color:#c9c2ff'>Crea tu VTuber</b><br>"
+                          "1 · Describe tu personaje (o sube una imagen) a la izquierda<br>"
+                          "2 · Pulsa «Crear mi VTuber 2D» y espera<br>"
+                          "3 · Aquí aparece moviéndose. En «En vivo» lo mueves con tu cámara</div></body>")
         center = QWidget()
         cl = QVBoxLayout(center)
         cl.setContentsMargins(4, 10, 4, 4)
@@ -124,6 +198,10 @@ class VtuberPage(QWidget):
         t = QLabel("Mis VTubers")
         t.setObjectName("paneTitle")
         rl.addWidget(t)
+        self.models_empty = QLabel("Aún no tienes ninguno. Cuando crees uno aparece aquí; haz clic para verlo.")
+        self.models_empty.setWordWrap(True)
+        self.models_empty.setObjectName("muted")
+        rl.addWidget(self.models_empty)
         self.models = QListWidget()
         self.models.currentItemChanged.connect(self._on_model_selected)
         rl.addWidget(self.models, 1)
@@ -140,86 +218,186 @@ class VtuberPage(QWidget):
         row.addWidget(self.btn_folder)
         row.addWidget(self.btn_snapshot)
         rl.addLayout(row)
+        self.btn_save_vrm = QPushButton("Guardar .vrm…")
+        self.btn_save_vrm.clicked.connect(self.save_vrm)
+        self.btn_save_vrm.hide()
+        rl.addWidget(self.btn_save_vrm)
         right.setMinimumWidth(260)
 
         split.addWidget(left)
         split.addWidget(center)
         split.addWidget(right)
         split.setStretchFactor(1, 1)
-        split.setSizes([440, 760, 290])
+        split.setSizes([450, 750, 290])
+
+    def _card(self, groups: list[str]) -> ReqCard:
+        c = ReqCard(self, groups)
+        self.cards.append(c)
+        return c
+
+    @staticmethod
+    def _note(text: str) -> QLabel:
+        lb = QLabel(text)
+        lb.setWordWrap(True)
+        lb.setObjectName("muted")
+        return lb
+
+    @staticmethod
+    def _mode_buttons(labels: list[str], on_change, vertical: bool = False) -> tuple[QWidget, QButtonGroup]:
+        w = QWidget()
+        lay = QVBoxLayout(w) if vertical else QHBoxLayout(w)
+        lay.setContentsMargins(0, 0, 0, 0)
+        grp = QButtonGroup(w)
+        for i, text in enumerate(labels):
+            b = QPushButton(text)
+            b.setObjectName("chip")
+            b.setCheckable(True)
+            b.setMinimumWidth(40)
+            grp.addButton(b, i)
+            lay.addWidget(b)
+        grp.button(0).setChecked(True)
+        grp.idClicked.connect(on_change)
+        return w, grp
 
     def _tab_2d(self) -> QWidget:
         from app.main import IMAGE_FILTER, FilePicker
 
         w = QWidget()
-        f = QFormLayout(w)
-        box = QGroupBox("1 · Crea tu personaje con IA")
-        bf = QFormLayout(box)
+        f = QVBoxLayout(w)
+        f.setSpacing(10)
+        step1 = QGroupBox("Paso 1 · ¿Cómo es tu personaje?")
+        s1 = QVBoxLayout(step1)
+        modes, self.mode2d = self._mode_buttons(["Lo describo", "Subo una imagen"],
+                                                self._on_mode2d)
+        s1.addWidget(modes)
+        self.stack2d = QStackedWidget()
+        desc = QWidget()
+        dl = QFormLayout(desc)
+        dl.setContentsMargins(0, 4, 0, 0)
         self.vt_prompt = QPlainTextEdit(str(self.settings.value("vt_prompt", "")))
-        self.vt_prompt.setPlaceholderText("Ej.: chica de pelo plateado largo con flequillo, ojos violeta, "
-                                          "orejas de gato, sudadera negra con capucha")
-        self.vt_prompt.setFixedHeight(84)
-        bf.addRow(self.vt_prompt)
+        self.vt_prompt.setPlaceholderText("Ej.: chica de pelo negro largo con mechas azules, ojos café, sudadera "
+                                          "negra, aretes, estilo emo")
+        self.vt_prompt.setFixedHeight(80)
+        dl.addRow(self.vt_prompt)
         self.vt_count = QSpinBox()
         self.vt_count.setRange(1, 4)
-        self.vt_count.setValue(int(self.settings.value("vt_count", 2)))
-        self.vt_count.setSuffix(" opciones")
-        bf.addRow("Cuántas", self.vt_count)
+        self.vt_count.setValue(int(self.settings.value("vt_count", 1)))
+        self.vt_count.setSuffix(" opción(es)")
+        dl.addRow("Dibujar", self.vt_count)
         self.vt_seed = QSpinBox()
         self.vt_seed.setRange(0, 2_000_000_000)
         self.vt_seed.setValue(int(self.settings.value("vt_seed", 1234)))
-        bf.addRow("Semilla", self.vt_seed)
-        gen = QPushButton("Dibujar personaje")
-        gen.setMinimumHeight(36)
-        gen.clicked.connect(self.run_character)
-        self.btn_vt_draw = gen
-        bf.addRow(gen)
-        self.choices_box = QWidget()
-        self.choices = QGridLayout(self.choices_box)
-        self.choices.setContentsMargins(0, 0, 0, 0)
-        bf.addRow(self.choices_box)
-        f.addRow(box)
-
-        box2 = QGroupBox("…o sube tu propia imagen")
-        b2 = QVBoxLayout(box2)
-        note = QLabel("De frente, de pecho para arriba, con los dos ojos y la boca a la vista y sin manos delante de "
-                      "la cara. Anime, ilustración o chibi. El fondo se quita solo.")
-        note.setWordWrap(True)
-        note.setObjectName("muted")
-        b2.addWidget(note)
+        dl.addRow("Semilla", self.vt_seed)
+        self.stack2d.addWidget(desc)
+        up = QWidget()
+        ul = QVBoxLayout(up)
+        ul.setContentsMargins(0, 4, 0, 0)
+        ul.addWidget(self._note("De frente, de pecho para arriba, con los dos ojos y la boca a la vista y sin manos "
+                                "delante de la cara. Anime, ilustración o chibi. El fondo se quita solo."))
         self.vt_image = FilePicker("Imagen del personaje", IMAGE_FILTER, preview=True, preview_h=170)
-        self.vt_image.edit.textChanged.connect(lambda t: t and self._uncheck_choices())
-        b2.addWidget(self.vt_image)
-        f.addRow(box2)
+        ul.addWidget(self.vt_image)
+        self.stack2d.addWidget(up)
+        s1.addWidget(self.stack2d)
+        f.addWidget(step1)
 
-        go = QPushButton("2 · Convertir en VTuber 2D")
+        step2 = QGroupBox("Paso 2 · Crear")
+        s2 = QVBoxLayout(step2)
+        self.card2d = self._card(["layers", "draw"])
+        s2.addWidget(self.card2d)
+        go = QPushButton("Crear mi VTuber 2D")
         go.setObjectName("primary")
-        go.setMinimumHeight(42)
-        go.clicked.connect(self.run_rig2d)
+        go.setMinimumHeight(44)
+        go.clicked.connect(self.create_2d)
         self.btn_vt_rig = go
-        f.addRow(go)
-        how = QLabel("Separa cara, ojos (blanco, iris y pestañas), cejas, boca y pelo de delante; la IA de "
-                     "relleno (LaMa) dibuja lo que quedaba tapado. Tarda 10-40 s en CPU.")
-        how.setWordWrap(True)
-        how.setObjectName("muted")
-        f.addRow(how)
+        s2.addWidget(go)
+        self.status2d = QLabel("")
+        self.status2d.setWordWrap(True)
+        s2.addWidget(self.status2d)
+        self.choices_box = QWidget()
+        cb = QVBoxLayout(self.choices_box)
+        cb.setContentsMargins(0, 0, 0, 0)
+        cb.addWidget(self._note("Opciones que dibujó la IA. Haz clic en otra y pulsa «Usar esta opción» para "
+                                "convertirla."))
+        grid = QWidget()
+        self.choices = QGridLayout(grid)
+        self.choices.setContentsMargins(0, 0, 0, 0)
+        cb.addWidget(grid)
+        use = QPushButton("Usar esta opción")
+        use.clicked.connect(self.run_rig2d)
+        cb.addWidget(use)
+        self.choices_box.hide()
+        s2.addWidget(self.choices_box)
+        self.btn_go_live = QPushButton("Siguiente: moverlo con mi cámara →")
+        self.btn_go_live.clicked.connect(lambda: self.tabs.setCurrentIndex(2))
+        self.btn_go_live.hide()
+        s2.addWidget(self.btn_go_live)
+        f.addWidget(step2)
+        f.addWidget(self._note("Sin GPU: dibujar tarda ~30 s y convertir ~20 s. Separa cara, ojos (blanco, iris y "
+                               "pestañas), cejas, boca y pelo; la IA de relleno (LaMa) dibuja lo que quedaba tapado."))
+        self._on_mode2d(0 if str(self.settings.value("vt_mode2d", "0")) == "0" else 1)
         return w
 
+    def _on_mode2d(self, i: int):
+        self.mode2d.button(i).setChecked(True)
+        self.stack2d.setCurrentIndex(i)
+        self.settings.setValue("vt_mode2d", str(i))
+        if hasattr(self, "card2d"):
+            self.card2d.set_groups(["layers", "draw"] if i == 0 else ["layers"])
+
     def _tab_3d(self) -> QWidget:
+        from app.main import IMAGE_FILTER, FilePicker
+
         w = QWidget()
-        f = QFormLayout(w)
-        vbox = QGroupBox("Avatar VTuber (.vrm) desde el modelo actual")
-        vf = QFormLayout(vbox)
-        vnote = QLabel("Para un personaje de cuerpo entero, de frente y con los brazos un poco separados (créalo en "
-                       "Estudio → Imagen o Texto). Crea el esqueleto humanoide en pose T, la física del pelo, la boca "
-                       "que se abre y expresiones (A I U E O, parpadeo, mirar, alegre, enojado, triste, divertido y "
-                       "sorpresa). Se abre en VSeeFace, Warudo, VMagicMirror o VNyan.")
-        vnote.setWordWrap(True)
-        vnote.setObjectName("muted")
-        vf.addRow(vnote)
+        f = QVBoxLayout(w)
+        f.setSpacing(10)
+        warn = QLabel("<b>Ojo:</b> un avatar 3D necesita el <b>cuerpo entero</b> del personaje en 3D. La imagen de "
+                      "tu VTuber 2D (de pecho para arriba) no sirve para esto: aquí se crea un modelo nuevo.")
+        warn.setWordWrap(True)
+        warn.setTextFormat(Qt.RichText)
+        f.addWidget(warn)
+        step1 = QGroupBox("Paso 1 · ¿De dónde sale tu avatar?")
+        s1 = QVBoxLayout(step1)
+        modes, self.mode3d = self._mode_buttons(["Lo describo (la app hace todo)", "Tengo una imagen de cuerpo entero",
+                                                 "Usar el modelo 3D abierto en Estudio"], self._on_mode3d, vertical=True)
+        s1.addWidget(modes)
+        self.stack3d = QStackedWidget()
+        d = QWidget()
+        dl = QVBoxLayout(d)
+        dl.setContentsMargins(0, 4, 0, 0)
+        self.vt_prompt3d = QPlainTextEdit(str(self.settings.value("vt_prompt3d", "")))
+        self.vt_prompt3d.setPlaceholderText("Ej.: chica anime de pelo negro largo con mechas azules, sudadera negra, "
+                                            "falda corta, botas")
+        self.vt_prompt3d.setFixedHeight(80)
+        dl.addWidget(self.vt_prompt3d)
+        copy = QPushButton("Usar la descripción de mi VTuber 2D")
+        copy.clicked.connect(lambda: self.vt_prompt3d.setPlainText(self.vt_prompt.toPlainText()))
+        dl.addWidget(copy)
+        self.stack3d.addWidget(d)
+        im = QWidget()
+        il = QVBoxLayout(im)
+        il.setContentsMargins(0, 4, 0, 0)
+        il.addWidget(self._note("De frente, de pies a cabeza, con los brazos un poco separados del cuerpo "
+                                "(mejor en pose T)."))
+        self.vt_body = FilePicker("Imagen de cuerpo entero", IMAGE_FILTER, preview=True, preview_h=170)
+        il.addWidget(self.vt_body)
+        self.stack3d.addWidget(im)
+        m = QWidget()
+        ml = QVBoxLayout(m)
+        ml.setContentsMargins(0, 4, 0, 0)
         self.vt_model = QLabel("Modelo actual: ninguno")
-        self.vt_model.setObjectName("muted")
-        vf.addRow(self.vt_model)
+        self.vt_model.setWordWrap(True)
+        ml.addWidget(self.vt_model)
+        ml.addWidget(self._note("Es el modelo que tienes abierto en «Estudio». Debe ser un personaje de cuerpo "
+                                "entero, de frente y con los brazos separados."))
+        gost = QPushButton("Ir al Estudio a crear o abrir uno")
+        gost.clicked.connect(lambda: self.win.show_page("studio"))
+        ml.addWidget(gost)
+        self.stack3d.addWidget(m)
+        s1.addWidget(self.stack3d)
+        f.addWidget(step1)
+
+        step2 = QGroupBox("Paso 2 · Datos del avatar")
+        vf = QFormLayout(step2)
         win = self.win
         win.vt_title = QLineEdit(str(self.settings.value("vt_title", "Mi avatar")))
         vf.addRow("Nombre", win.vt_title)
@@ -240,30 +418,47 @@ class VtuberPage(QWidget):
         win.vt_commercial = QCheckBox("Permitir uso comercial (lo que marque la licencia del VRM)")
         win.vt_commercial.setChecked(str(self.settings.value("vt_commercial", "true")) == "true")
         vf.addRow(win.vt_commercial)
-        vb = QPushButton("Crear avatar VTuber (.vrm)")
-        vb.setObjectName("primary")
-        vb.setMinimumHeight(40)
-        vb.clicked.connect(win.run_vtuber)
-        vf.addRow(vb)
-        f.addRow(vbox)
-        tbox = QGroupBox("Probar un .vrm en vivo")
-        tl = QVBoxLayout(tbox)
-        tn = QLabel("Abre un avatar .vrm (de aquí o de otro programa) para moverlo con tu cámara y micrófono.")
-        tn.setWordWrap(True)
-        tn.setObjectName("muted")
-        tl.addWidget(tn)
-        ob = QPushButton("Abrir .vrm…")
+        f.addWidget(step2)
+
+        step3 = QGroupBox("Paso 3 · Crear")
+        s3 = QVBoxLayout(step3)
+        self.card3d = self._card(["rig3d", "shape", "draw"])
+        s3.addWidget(self.card3d)
+        self.cpu_note = QLabel("")
+        self.cpu_note.setWordWrap(True)
+        s3.addWidget(self.cpu_note)
+        go = QPushButton("Crear mi avatar 3D (.vrm)")
+        go.setObjectName("primary")
+        go.setMinimumHeight(44)
+        go.clicked.connect(self.create_3d)
+        self.btn_vt_3d = go
+        s3.addWidget(go)
+        self.status3d = QLabel("")
+        self.status3d.setWordWrap(True)
+        s3.addWidget(self.status3d)
+        f.addWidget(step3)
+
+        other = QGroupBox("¿Ya tienes un .vrm?")
+        ol = QVBoxLayout(other)
+        ob = QPushButton("Abrir un .vrm y moverlo en vivo…")
         ob.clicked.connect(self.open_vrm)
-        tl.addWidget(ob)
-        self.btn_vrm_last = QPushButton("Probar el último avatar creado")
-        self.btn_vrm_last.clicked.connect(self.try_last_vrm)
-        tl.addWidget(self.btn_vrm_last)
-        f.addRow(tbox)
+        ol.addWidget(ob)
+        f.addWidget(other)
+        self._on_mode3d(int(self.settings.value("vt_mode3d", 0)))
         return w
+
+    def _on_mode3d(self, i: int):
+        self.mode3d.button(i).setChecked(True)
+        self.stack3d.setCurrentIndex(i)
+        self.settings.setValue("vt_mode3d", i)
+        if hasattr(self, "card3d"):
+            self.card3d.set_groups(["rig3d", "shape", "draw"] if i == 0 else ["rig3d", "shape"] if i == 1
+                                   else ["rig3d"])
 
     def _tab_live(self) -> QWidget:
         w = QWidget()
         f = QFormLayout(w)
+        f.addRow(self._card(["live"]))
         box = QGroupBox("Seguimiento")
         bf = QFormLayout(box)
         crow = QHBoxLayout()
@@ -357,31 +552,83 @@ class VtuberPage(QWidget):
         s.setValue(value)
         return s
 
-    # ------------------------------------------------------------------ crear 2D
-    def run_character(self):
+    # ------------------------------------------------------------------ requisitos
+    def refresh_requirements(self):
+        try:
+            self.req = self.win.api.client.get(f"{self.win.server_url.rstrip('/')}/vtuber/check", timeout=15).json()
+        except Exception:  # noqa: BLE001
+            self.req = None
+        for c in self.cards:
+            c.refresh()
+        gpu = bool(self.req and self.req.get("gpu"))
+        self.cpu_note.setText(
+            "<span style='color:#5ee6a8'>Con tu GPU: unos 3-6 minutos.</span>" if gpu else
+            "<span style='color:#f5c86b'><b>Esta PC no tiene GPU NVIDIA:</b> el avatar 3D se hace con TripoSR en la "
+            "CPU. Tarda 10-20 minutos y sale bastante más simple (cara borrosa). Para un avatar 3D bueno, créalo en "
+            "la PC con la RTX. El VTuber 2D sí sale bien sin GPU.</span>")
+        self.cpu_note.setTextFormat(Qt.RichText)
+
+    def _blocked(self, card: ReqCard, what: str) -> bool:
+        """Si falta algo, lo dice claro y ofrece ir a Requisitos. Devuelve True si no se puede seguir."""
+        self.refresh_requirements()
+        if self.req is None:
+            QMessageBox.warning(self, "VTuber", "No responde el servidor de la app. Espera unos segundos a que "
+                                                "arranque (abajo a la derecha) y vuelve a intentarlo.")
+            return True
+        miss = card.missing()
+        if not miss:
+            return False
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle("VTuber")
+        box.setText(f"Para {what} falta descargar:")
+        box.setInformativeText("\n".join(f"•  {n}" for n in miss) + "\n\nEstán en la página Requisitos. Al "
+                               "terminar la descarga vuelve aquí y pulsa el botón otra vez.")
+        go = box.addButton("Ir a Requisitos", QMessageBox.AcceptRole)
+        box.addButton("Cerrar", QMessageBox.RejectRole)
+        box.exec()
+        if box.clickedButton() is go:
+            self.win.show_page("req")
+        return True
+
+    # ------------------------------------------------------------------ VTuber 2D
+    def create_2d(self):
+        if self.mode2d.checkedId() == 1:
+            img = self.vt_image.path()
+            if not img:
+                QMessageBox.information(self, "VTuber", "Elige la imagen de tu personaje con el botón «…».")
+                return
+            if self._blocked(self.card2d, "convertir la imagen en VTuber 2D"):
+                return
+            job = self.win._submit("vtuber2d", {}, [img])
+            if job:
+                self.pending_rigs.add(job["id"])
+                self._status2d("Separando en capas… (unos 20 s)")
+            return
         prompt = self.vt_prompt.toPlainText().strip()
         if not prompt:
-            QMessageBox.information(self, "VTuber", "Describe a tu personaje: pelo, ojos, ropa, accesorios…")
+            QMessageBox.information(self, "VTuber", "Escribe cómo es tu personaje: pelo, ojos, ropa, accesorios…")
+            self.vt_prompt.setFocus()
+            return
+        if self._blocked(self.card2d, "dibujar tu personaje y convertirlo en VTuber 2D"):
             return
         s = self.settings
         s.setValue("vt_prompt", prompt)
         s.setValue("vt_count", self.vt_count.value())
-        s.setValue("vt_seed", self.vt_seed.value())
         job = self.win._submit("vtuber_character", {"prompt": prompt, "count": self.vt_count.value(),
                                                     "seed": self.vt_seed.value()})
         if job:
-            self.pending_chars.add(job["id"])
+            self.pending_chars[job["id"]] = True
             self.vt_seed.setValue(self.vt_seed.value() + self.vt_count.value())  # la próxima vez, otras caras
-            self.btn_vt_draw.setText("Dibujando… (puedes pedir más)")
+            s.setValue("vt_seed", self.vt_seed.value())
+            self._status2d(f"Paso 1 de 2: dibujando tu personaje ({self.vt_count.value()} opción/es)…")
 
-    def _uncheck_choices(self):
-        self.chosen_source = None
-        for i in range(self.choices.count()):
-            b = self.choices.itemAt(i).widget()
-            if isinstance(b, ImageChoice):
-                b.setAutoExclusive(False)
-                b.setChecked(False)
-                b.setAutoExclusive(True)
+    def _status2d(self, text: str, ok: bool | None = None):
+        color = "#5ee6a8" if ok else "#ff7a90" if ok is False else "#c9c2ff"
+        self.status2d.setText(f"<span style='color:{color}'>{text}</span>")
+        busy = ok is None and bool(text)
+        self.btn_vt_rig.setEnabled(not busy)
+        self.btn_vt_rig.setText("Trabajando…" if busy else "Crear mi VTuber 2D")
 
     def _show_choices(self, job: dict):
         while self.choices.count():
@@ -389,6 +636,7 @@ class VtuberPage(QWidget):
             if it.widget():
                 it.widget().deleteLater()
         keys = sorted(k for k in job.get("outputs", {}) if k.startswith("image"))
+        first = None
         for i, key in enumerate(keys):
             try:
                 data = self.win.api.client.get(self.win.api.file_url(job["outputs"][key]), timeout=20).content
@@ -397,80 +645,180 @@ class VtuberPage(QWidget):
             pm = QPixmap()
             pm.loadFromData(data)
             b = ImageChoice(pm.scaled(118, 150, Qt.KeepAspectRatio, Qt.SmoothTransformation), f"{job['id']}/{key}")
-            b.clicked.connect(lambda _=False, b=b: self._choose(b))
+            b.clicked.connect(lambda _=False, b=b: setattr(self, "chosen_source", b.source))
             self.choices.addWidget(b, i // 3, i % 3)
-            if i == 0:
+            if first is None:
+                first = b
                 b.setChecked(True)
-                self._choose(b)
-
-    def _choose(self, b: ImageChoice):
-        self.chosen_source = b.source
-        self.vt_image.edit.blockSignals(True)
-        self.vt_image.edit.clear()
-        self.vt_image.edit.blockSignals(False)
-        self.vt_image._update_preview("")
+                self.chosen_source = b.source
+        self.choices_box.setVisible(len(keys) > 1)
 
     def run_rig2d(self):
-        img = self.vt_image.path()
-        if img:
-            job = self.win._submit("vtuber2d", {}, [img])
-        elif self.chosen_source:
-            job = self.win._submit("vtuber2d", {"source": self.chosen_source})
-        else:
-            QMessageBox.information(self, "VTuber", "Primero dibuja un personaje con IA y elige una opción, o sube "
-                                                    "una imagen tuya.")
+        if not self.chosen_source:
             return
+        job = self.win._submit("vtuber2d", {"source": self.chosen_source})
         if job:
             self.pending_rigs.add(job["id"])
-            self.btn_vt_rig.setText("Convirtiendo… 0%")
+            self._status2d("Paso 2 de 2: separando en capas (ojos, boca, pelo…)…")
+
+    # ------------------------------------------------------------------ avatar 3D
+    def create_3d(self):
+        mode = self.mode3d.checkedId()
+        params, files = {}, []
+        if mode == 0:
+            prompt = self.vt_prompt3d.toPlainText().strip()
+            if not prompt:
+                QMessageBox.information(self, "VTuber", "Describe a tu personaje de cuerpo entero (pelo, ropa, "
+                                                        "zapatos…).")
+                self.vt_prompt3d.setFocus()
+                return
+            self.settings.setValue("vt_prompt3d", prompt)
+            params["prompt"] = prompt
+        elif mode == 1:
+            img = self.vt_body.path()
+            if not img:
+                QMessageBox.information(self, "VTuber", "Elige una imagen de tu personaje de cuerpo entero.")
+                return
+            files = [img]
+        else:
+            if not (self.win.current_local or self.win.current_source):
+                box = QMessageBox(self)
+                box.setWindowTitle("VTuber")
+                box.setIcon(QMessageBox.Information)
+                box.setText("No hay ningún modelo 3D abierto.")
+                box.setInformativeText("Crea uno en Estudio (Imagen o Texto → 3D) o ábrelo con «Abrir modelo…», "
+                                       "y vuelve aquí. O elige «Lo describo» para que la app haga todo.")
+                go = box.addButton("Ir al Estudio", QMessageBox.AcceptRole)
+                desc = box.addButton("Mejor lo describo", QMessageBox.ActionRole)
+                box.addButton("Cerrar", QMessageBox.RejectRole)
+                box.exec()
+                if box.clickedButton() is go:
+                    self.win.show_page("studio")
+                elif box.clickedButton() is desc:
+                    self._on_mode3d(0)
+                return
+            src = self.win._source_params()
+            params, files = src
+            params["from_mesh"] = True
+        if self._blocked(self.card3d, "crear el avatar 3D"):
+            return
+        if not (self.req or {}).get("gpu") and mode != 2 and QMessageBox.question(
+                self, "VTuber", "Esta PC no tiene GPU NVIDIA: el avatar 3D tardará 10-20 minutos y saldrá simple "
+                "(cara borrosa). En la PC con la RTX sale mucho mejor.\n\n¿Crearlo igual aquí?") != QMessageBox.Yes:
+            return
+        w = self.win
+        title = w.vt_title.text().strip() or "Avatar"
+        s = self.settings
+        s.setValue("vt_title", title)
+        s.setValue("vt_author", w.vt_author.text().strip())
+        s.setValue("vt_height", w.vt_height.value())
+        s.setValue("vt_commercial", "true" if w.vt_commercial.isChecked() else "false")
+        params.update(title=title, author=w.vt_author.text().strip(), height=w.vt_height.value(),
+                      hair_chains=w.vt_hair.value(), commercial=w.vt_commercial.isChecked(),
+                      seed=self.vt_seed.value())
+        job = w._submit("vtuber3d", params, files)
+        if job:
+            self.pending_3d.add(job["id"])
+            self._status3d("En cola…")
+
+    def _status3d(self, text: str, ok: bool | None = None):
+        color = "#5ee6a8" if ok else "#ff7a90" if ok is False else "#c9c2ff"
+        self.status3d.setText(f"<span style='color:{color}'>{text}</span>")
+        busy = ok is None and bool(text)
+        self.btn_vt_3d.setEnabled(not busy)
+        self.btn_vt_3d.setText("Trabajando…" if busy else "Crear mi avatar 3D (.vrm)")
+
+    def save_vrm(self):
+        if not self.current_vrm_rel:
+            return
+        title = self.settings.value("vt_title", "Mi avatar")
+        start = Path(str(self.settings.value("vt_dir", Path.home() / "Documents"))) / f"{title}.vrm"
+        dest, _ = QFileDialog.getSaveFileName(self, "Guardar avatar VRM", str(start), "Avatar VRM (*.vrm)")
+        if not dest:
+            return
+        self.settings.setValue("vt_dir", str(Path(dest).parent))
+        try:
+            self.win.api.download(self.current_vrm_rel, Path(dest))
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "VTuber", f"No se pudo guardar:\n{exc}")
+            return
+        self.win.statusBar().showMessage(f"Avatar guardado en {dest}. Ábrelo en VSeeFace, Warudo o VNyan.", 15000)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(dest).parent)))
 
     # ------------------------------------------------------------------ trabajos
     def on_jobs(self, jobs: dict, prev: dict):
         """Lo llama la ventana principal cada vez que llega la lista de trabajos."""
-        for jid in list(self.pending_rigs):
+        for jid in list(self.pending_chars) + list(self.pending_rigs) + list(self.pending_3d):
             j = jobs.get(jid)
-            if j and j["status"] == "running":
-                self.btn_vt_rig.setText(f"Convirtiendo… {int(j['progress'] * 100)}% · {j.get('message') or ''}"[:60])
-        for jid, j in jobs.items():
-            old = prev.get(jid, {})
-            if j["status"] in ("done", "error") and old.get("status") != j["status"]:
-                if jid in self.pending_chars:
-                    self.pending_chars.discard(jid)
-                    self.btn_vt_draw.setText("Dibujar personaje")
-                    if j["status"] == "done":
-                        self._show_choices(j)
-                if jid in self.pending_rigs:
-                    self.pending_rigs.discard(jid)
-                    self.btn_vt_rig.setText("2 · Convertir en VTuber 2D")
-                    if j["status"] == "done":
-                        self._refresh_models(jobs, select=jid)
-                        continue
-            if j.get("kind") == "vtuber" and j["status"] == "done" and old.get("status") != "done":
-                self.btn_vrm_last.setEnabled(True)
-        if {j for j in jobs if jobs[j].get("kind") == "vtuber2d"} != {j for j in prev if prev[j].get("kind") == "vtuber2d"} \
-                or not self.models.count():
+            if not j:
+                continue
+            if j["status"] == "running":
+                pct = int(j["progress"] * 100)
+                msg = j.get("message") or ""
+                if jid in self.pending_3d:
+                    self._status3d(f"{pct}% · {msg}")
+                elif jid in self.pending_chars:
+                    self._status2d(f"Paso 1 de 2: dibujando… {pct}% · {msg}")
+                else:
+                    self._status2d(f"Paso 2 de 2: separando en capas… {pct}% · {msg}")
+            if j["status"] not in ("done", "error") or prev.get(jid, {}).get("status") == j["status"]:
+                continue
+            err = (j.get("message") or j.get("error") or "Error").strip().splitlines()[0]
+            if jid in self.pending_chars:
+                auto = self.pending_chars.pop(jid)
+                if j["status"] == "done":
+                    self._show_choices(j)
+                    if auto:
+                        self.run_rig2d()
+                else:
+                    self._status2d(f"No se pudo dibujar: {err}", False)
+            elif jid in self.pending_rigs:
+                self.pending_rigs.discard(jid)
+                if j["status"] == "done":
+                    self._status2d("¡Listo! Tu VTuber ya se mueve en el centro. Prueba las expresiones de abajo "
+                                   "o muévelo con tu cámara.", True)
+                    self.btn_go_live.show()
+                    self._refresh_models(jobs, select=jid)
+                else:
+                    self._status2d(f"No se pudo convertir: {err}", False)
+            elif jid in self.pending_3d:
+                self.pending_3d.discard(jid)
+                if j["status"] == "done":
+                    self._status3d("¡Listo! Tu avatar 3D está en el centro. Pulsa «Guardar .vrm…» (derecha) para "
+                                   "llevarlo a VSeeFace, Warudo o VNyan.", True)
+                    self._refresh_models(jobs, select=jid)
+                else:
+                    self._status3d(f"No se pudo crear: {err}", False)
+        mine = lambda d: {k for k, v in d.items() if v.get("kind") in ("vtuber2d",) + AVATAR_KINDS}  # noqa: E731
+        if mine(jobs) != mine(prev) or any(jobs[k]["status"] != prev.get(k, {}).get("status") for k in mine(jobs)):
             self._refresh_models(jobs)
 
     def _refresh_models(self, jobs: dict, select: str | None = None):
         cur = select or (self.models.currentItem().data(Qt.UserRole) if self.models.currentItem() else None)
         self.models.blockSignals(True)
         self.models.clear()
-        import time
-
         for j in sorted(jobs.values(), key=lambda j: -j["created"]):
-            if j.get("kind") != "vtuber2d" or j["status"] != "done" or "rig" not in j.get("outputs", {}):
+            outs = j.get("outputs", {})
+            if j["status"] != "done":
                 continue
-            it = QListWidgetItem(f"VTuber 2D · {time.strftime('%d/%m %H:%M', time.localtime(j['created']))}")
+            when = time.strftime("%d/%m %H:%M", time.localtime(j["created"]))
+            if j.get("kind") == "vtuber2d" and "rig" in outs:
+                label = f"2D · {when}"
+            elif j.get("kind") in AVATAR_KINDS and "vrm" in outs:
+                label = f"3D · {(j.get('params') or {}).get('title') or 'Avatar'} · {when}"
+            else:
+                continue
+            it = QListWidgetItem(label)
             it.setData(Qt.UserRole, j["id"])
             self.models.addItem(it)
             if j["id"] == cur:
                 self.models.setCurrentItem(it)
         self.models.blockSignals(False)
-        if not select and not self.current_rig and self.mode == "2d" and self.models.count():
-            self.models.setCurrentRow(0)  # al entrar, se abre el último VTuber creado
-            return
+        self.models_empty.setVisible(self.models.count() == 0)
         if select and self.models.currentItem():
             self._on_model_selected(self.models.currentItem())
+        elif not self.current_rig and not self.current_vrm and self.models.count():
+            self.models.setCurrentRow(0)  # al entrar, se abre el último creado
 
     def _on_model_selected(self, cur, _prev=None):
         if not cur:
@@ -478,8 +826,15 @@ class VtuberPage(QWidget):
         job = self.win.jobs.get(cur.data(Qt.UserRole))
         if not job:
             return
-        self.load_rig(job["outputs"]["rig"])
-        prev = job["outputs"].get("preview")
+        outs = job["outputs"]
+        if "rig" in outs:
+            self.load_rig(outs["rig"])
+            prev = outs.get("preview")
+        else:
+            self.current_vrm_rel = outs["vrm"]
+            self.load_vrm(self.win.api.file_url(outs["vrm"]))
+            prev = outs.get("concept") or outs.get("image")
+        self.preview.clear()
         if prev:
             try:
                 pm = QPixmap()
@@ -496,8 +851,10 @@ class VtuberPage(QWidget):
         return f"{base}/viewer/vtuber2d.html?rig={rig}&bg={quote(bg or self._bg_param())}"
 
     def load_rig(self, rel: str):
-        self.mode, self.current_rig = "2d", rel
-        self.view_label.setText(f"Modelo: VTuber 2D ({rel.split('/')[0]})")
+        self.mode, self.current_rig, self.current_vrm = "2d", rel, None
+        self.btn_save_vrm.hide()
+        self.btn_snapshot.show()
+        self.view_label.setText(f"Modelo: VTuber 2D ({rel.split('/')[0]}) · rueda = zoom, arrastrar = mover")
         self.view.setUrl(QUrl(self.rig_url(self._bg_param(app=True)) + "&ui=1"))
 
     def open_vrm(self):
@@ -510,18 +867,11 @@ class VtuberPage(QWidget):
             self._vrm_import = job["id"]
             self.view_label.setText("Cargando el avatar…")
 
-    def try_last_vrm(self):
-        jobs = sorted((j for j in self.win.jobs.values() if j.get("kind") == "vtuber" and j["status"] == "done"
-                       and "vrm" in j.get("outputs", {})), key=lambda j: -j["created"])
-        if not jobs:
-            QMessageBox.information(self, "VTuber", "Aún no has creado un avatar .vrm. Usa el botón de arriba "
-                                                    "o abre uno con «Abrir .vrm…».")
-            return
-        self.load_vrm(self.win.api.file_url(jobs[0]["outputs"]["vrm"]))
-
     def load_vrm(self, url: str):
-        self.mode, self.current_vrm = "3d", url
-        self.view_label.setText("Modelo: avatar 3D (.vrm)")
+        self.mode, self.current_vrm, self.current_rig = "3d", url, None
+        self.btn_save_vrm.setVisible(bool(self.current_vrm_rel))
+        self.btn_snapshot.hide()
+        self.view_label.setText("Modelo: avatar 3D (.vrm) · en «En vivo» lo mueves con tu cámara")
         self.view.setUrl(QUrl(f"{self.win.server_url.rstrip('/')}/viewer/"))
         QTimer.singleShot(2500, lambda: self.view.run_js(
             f"window.loadModel && window.loadModel({json.dumps(url)}); setTimeout(()=>window.setLive && "
@@ -532,6 +882,7 @@ class VtuberPage(QWidget):
             self._vrm_import = None
             mesh = job.get("outputs", {}).get("mesh")
             if mesh:
+                self.current_vrm_rel = None
                 self.load_vrm(self.win.api.file_url(mesh))
 
     def _bg_param(self, app: bool = False) -> str:
@@ -571,6 +922,9 @@ class VtuberPage(QWidget):
         self.view.run_js(f"window.vt && vt.setMany({json.dumps(cfg)})")
 
     def set_expression(self, key: str):
+        if not (self.current_rig or self.current_vrm):
+            self.win.statusBar().showMessage("Primero crea o elige un VTuber.", 5000)
+            return
         if self.mode == "2d":
             self.view.run_js(f"window.vt && vt.setExpression({json.dumps(key)})")
         else:
@@ -590,7 +944,7 @@ class VtuberPage(QWidget):
 
     def _snapshot(self):
         if self.mode != "2d" or not self.current_rig:
-            QMessageBox.information(self, "VTuber", "Abre primero un VTuber 2D.")
+            QMessageBox.information(self, "VTuber", "Abre primero un VTuber 2D de «Mis VTubers».")
             return
         QDesktopServices.openUrl(QUrl(self.rig_url("transparent") + "&ui=1"))
         self.win.statusBar().showMessage("Se abrió en tu navegador: clic derecho → Guardar imagen como… "
@@ -599,10 +953,13 @@ class VtuberPage(QWidget):
     def _open_folder(self):
         it = self.models.currentItem()
         if not it:
+            QMessageBox.information(self, "VTuber", "Elige primero un modelo de la lista.")
             return
         from app.paths import DATA_DIR
 
-        folder = DATA_DIR / "jobs" / it.data(Qt.UserRole) / "vtuber2d"
+        folder = DATA_DIR / "jobs" / it.data(Qt.UserRole)
+        if (folder / "vtuber2d").exists():
+            folder = folder / "vtuber2d"
         if folder.exists():
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
         else:
@@ -610,21 +967,22 @@ class VtuberPage(QWidget):
 
     def copy_obs_link(self):
         if self.mode == "3d":
-            QMessageBox.information(self, "VTuber", "Para OBS usa un VTuber 2D. Con un avatar 3D (.vrm) captura "
-                                                    "esta ventana en OBS («Captura de ventana») o ábrelo en "
-                                                    "VSeeFace o Warudo.")
+            QMessageBox.information(self, "VTuber", "El enlace para OBS es para VTubers 2D. Un avatar 3D (.vrm) "
+                                                    "guárdalo con «Guardar .vrm…» y ábrelo en VSeeFace, Warudo o "
+                                                    "VNyan, que ya se conectan con OBS.")
             return
-        if self.current_rig:
-            url = self.rig_url("transparent" if self.vt_bg.currentData() in ("grid", "transparent") else None)
-        else:
-            QMessageBox.information(self, "VTuber", "Abre primero un VTuber de «Mis VTubers».")
+        if not self.current_rig:
+            QMessageBox.information(self, "VTuber", "Primero crea o elige un VTuber 2D de «Mis VTubers».")
             return
+        url = self.rig_url("transparent" if self.vt_bg.currentData() in ("grid", "transparent") else None)
         QGuiApplication.clipboard().setText(url)
         self.win.statusBar().showMessage("Enlace copiado. En OBS: Fuente de navegador → pégalo en URL.", 10000)
 
     def open_external(self):
-        if self.current_rig:
-            QDesktopServices.openUrl(QUrl(self.rig_url() + "&ui=1"))
+        if not self.current_rig:
+            QMessageBox.information(self, "VTuber", "Primero crea o elige un VTuber 2D de «Mis VTubers».")
+            return
+        QDesktopServices.openUrl(QUrl(self.rig_url() + "&ui=1"))
 
     # ------------------------------------------------------------------ en vivo
     def refresh_devices(self):
@@ -719,3 +1077,4 @@ class VtuberPage(QWidget):
             self.vt_model.setText(cur.text())
         if self.vt_mic.count() <= 1:
             QTimer.singleShot(300, self.refresh_devices)
+        QTimer.singleShot(100, self.refresh_requirements)  # por si descargaste algo en Requisitos

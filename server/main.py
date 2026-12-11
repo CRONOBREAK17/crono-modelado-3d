@@ -167,6 +167,14 @@ def vtuber_stop():
     return tracking.TRACKER.stop()
 
 
+@app.get("/vtuber/check")
+def vtuber_check():
+    """Qué tiene y qué le falta a este servidor para cada forma de crear un VTuber."""
+    from .pipelines import vtuber_requirements
+
+    return vtuber_requirements()
+
+
 @app.post("/vtuber/calibrate")
 def vtuber_calibrate():
     from . import tracking

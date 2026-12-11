@@ -10,7 +10,19 @@ from server.pipelines import RUNNERS
 
 
 def test_runners_registered():
-    assert {"vtuber2d", "vtuber_character", "vtuber"} <= set(RUNNERS)
+    assert {"vtuber2d", "vtuber_character", "vtuber", "vtuber3d"} <= set(RUNNERS)
+
+
+def test_requirements_say_what_is_missing(monkeypatch):
+    import server.pipelines as P
+
+    req = P.vtuber_requirements()
+    for group in ("layers", "draw", "rig3d", "shape", "live"):
+        assert req[group] and all({"ok", "name", "why", "required"} <= set(i) for i in req[group])
+    with pytest.raises(RuntimeError, match="falta descargar en Requisitos: «A»"):
+        P._missing([{"ok": False, "name": "A", "why": "x", "required": True},
+                    {"ok": False, "name": "B", "why": "y", "required": False}], "probar")
+    P._missing([{"ok": True, "name": "A", "why": "x", "required": True}], "probar")
 
 
 def test_one_euro_smooths_and_converges():

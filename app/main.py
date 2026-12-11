@@ -49,6 +49,7 @@ KIND_LABEL = {
     "vtuber": "Avatar VTuber",
     "vtuber2d": "VTuber 2D",
     "vtuber_character": "Personaje VTuber",
+    "vtuber3d": "Avatar VTuber 3D",
     "export": "Exportar",
     "print3d": "Impresión 3D",
     "uv": "Smart UV",
