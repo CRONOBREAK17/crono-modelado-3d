@@ -22,6 +22,7 @@ NAMES = {
     "ceja_l": "eyebrow-l", "ceja_r": "eyebrow-r",
     "boca": "mouth",
     "pelo_delante": "front hair",
+    "pelo_lados": "side hair",
 }
 
 

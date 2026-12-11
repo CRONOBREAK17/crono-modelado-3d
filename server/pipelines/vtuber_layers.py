@@ -398,6 +398,28 @@ def build(image_path: Path, out_dir: Path, progress=lambda f, m: None) -> dict:
                         cv2.GaussianBlur(body_rgb, (0, 0), 2.0), body_rgb).astype(np.uint8)
     body_alpha = alpha.copy()
 
+    # Mechones laterales (los que caen junto a la cara y sobre los hombros): capa propia con física. Se
+    # quitan del cuerpo: donde tapaban ropa o cuello se rellena con IA; donde había fondo queda transparente.
+    progress(0.45, "Separando los mechones laterales")
+    yy0, _ = np.mgrid[0:h, 0:w]
+    eyes_top0 = min((e["box"][1] for e in A["eyes"].values()), default=A["face_c"][1])
+    side = A["hair"] & A["fg"] & ~_dilate(A["head"], max(3, int(A["face_w"] * 0.02))) & (yy0 > eyes_top0)
+    n_lbl, lbl = cv2.connectedComponents(side.astype(np.uint8))
+    if n_lbl > 1:
+        areas = np.bincount(lbl.ravel())
+        keep = np.zeros(n_lbl, bool)
+        keep[1:] = areas[1:] > 0.0015 * h * w
+        side = keep[lbl]
+    side_hair = None
+    if side.sum() > 0.004 * h * w:
+        torso = _fill_holes(_close(A["fg"] & ~side, max(5, int(0.03 * w)))) & A["fg"]
+        under = _dilate(side, 2) & torso & ~body_hole
+        if under.any():
+            body_rgb = INP.inpaint(body_rgb, under, margin=0.15)
+        gone = side & ~torso
+        body_alpha = body_alpha * (1 - _feather(gone, 1.0))
+        side_hair = side
+
     progress(0.55, "Cara limpia (sin ojos, boca ni flequillo)")
     # Se borran ojos, cejas y boca, pero no los mechones que cruzan cerca de los ojos: esos no tienen capa
     # propia y, si se borraran, quedaría una mancha de piel junto al ojo.
@@ -458,6 +480,8 @@ def build(image_path: Path, out_dir: Path, progress=lambda f, m: None) -> dict:
         return (np.median(px, 0) if len(px) > 30 else np.asarray(fallback)).tolist()
 
     add("cuerpo", body_rgb, body_alpha, "body", 0.0, 0, mat=body_mat)
+    if side_hair is not None:
+        add("pelo_lados", rgb, _feather(side_hair, 0.8) * alpha, "hair_side", 0.6, 5, mat=hair_mat)
     add("cara", face_rgb, face_alpha, "head", 1.0, 10, mat=face_mat)
     eye_meta = {}
     for side, e in A["eyes"].items():
