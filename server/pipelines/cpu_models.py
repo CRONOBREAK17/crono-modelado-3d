@@ -347,10 +347,17 @@ def vtuber_image(prompt: str, out_path: Path, seed: int = 1234) -> Path:
         pipe.set_progress_bar_config(disable=True)
         _CACHE["turbo"] = pipe
     full = (f"anime girl vtuber, {prompt}, upper body portrait, front view, facing viewer, looking at viewer, "
-            "symmetrical face, both eyes visible, mouth closed, plain white background, clean lineart, anime style")
+            "full head visible with space above the head, symmetrical face, both eyes visible, mouth closed, "
+            "plain white background, clean bold lineart, flat colors, vivid colors, anime style")
     g = torch.Generator("cpu").manual_seed(seed)
-    img = _CACHE["turbo"](prompt=full, num_inference_steps=1, guidance_scale=0.0, width=512, height=512,
+    # 4 pasos y vertical: líneas limpias y colores planos (1 paso salía gris y abocetado). Luego se amplía a
+    # 1280 px con Lanczos y enfoque: con dibujo plano queda nítido y tarda un instante (Real-ESRGAN en CPU
+    # tardaba ~6 min).
+    img = _CACHE["turbo"](prompt=full, num_inference_steps=4, guidance_scale=0.0, width=512, height=640,
                           generator=g).images[0]
+    from .texture_up import upscale_cpu
+
+    img = upscale_cpu(img, 1280)
     img.save(out_path)
     return out_path
 

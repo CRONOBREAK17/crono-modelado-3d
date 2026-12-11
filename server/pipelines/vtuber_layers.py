@@ -383,7 +383,15 @@ def build(image_path: Path, out_dir: Path, progress=lambda f, m: None) -> dict:
         rgb = rgb[idx[0], idx[1]]
 
     progress(0.35, "Cuerpo sin la cabeza (relleno con IA)")
-    body_hole = _dilate(A["oval"] | A["hair_front"] | A["features"], max(3, int(A["face_w"] * 0.025)))
+    # La capa de la cara es sólo la piel de la cara (con ojos y boca): los mechones del borde del óvalo se
+    # quedan en el cuerpo con su dibujo original, en vez de taparse con una mancha de piel.
+    d_skin0 = _delta(_lab(rgb), A["skin_lab"])
+    feat_d = _dilate(A["features"], max(3, int(A["face_w"] * 0.03)))
+    face_skin = A["oval"] & ((d_skin0 < 22) | feat_d) & ~A["hair_front"]
+    face_skin = _fill_holes(_close(face_skin, max(2, int(A["face_w"] * 0.015)))) & A["oval"]
+    if face_skin.sum() < 0.5 * A["oval"].sum():  # piel rara (pintura, máscara): mejor el óvalo entero
+        face_skin = A["oval"]
+    body_hole = _dilate(face_skin | A["hair_front"] | A["features"], max(3, int(A["face_w"] * 0.02)))
     # El fondo cerca de la cabeza se pinta del color del pelo: así el relleno sale a pelo y no a blanco.
     hair_rgb = cv2.cvtColor(np.uint8([[[(A["hair_lab"][0] * 255 / 100), A["hair_lab"][1] + 128,
                                        A["hair_lab"][2] + 128]]]), cv2.COLOR_LAB2RGB)[0, 0]
@@ -397,7 +405,7 @@ def build(image_path: Path, out_dir: Path, progress=lambda f, m: None) -> dict:
     face_src = rgb.copy()
     face_src[~A["fg"]] = np.uint8(A["skin"])
     face_rgb = INP.inpaint(face_src, face_hole & _dilate(A["oval"], 6), margin=0.3)
-    face_alpha = _feather(_dilate(A["oval"], 2), 1.5) * alpha
+    face_alpha = _feather(_dilate(face_skin, 1), 1.2) * alpha
 
     progress(0.75, "Separando ojos, iris, pestañas, cejas y boca")
     parts = []

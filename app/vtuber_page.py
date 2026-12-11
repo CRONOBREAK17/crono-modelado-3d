@@ -426,7 +426,7 @@ class VtuberPage(QWidget):
         self.btn_go_live.hide()
         s2.addWidget(self.btn_go_live)
         f.addWidget(step2)
-        f.addWidget(self._note("Sin GPU: dibujar tarda ~30 s y convertir ~20 s. Separa cara, ojos (blanco, iris y "
+        f.addWidget(self._note("Sin GPU: dibujar tarda 1-2 min y convertir ~30 s. Separa cara, ojos (blanco, iris y "
                                "pestañas), cejas, boca y pelo; la IA de relleno (LaMa) dibuja lo que quedaba tapado."))
         self._on_mode2d(0 if str(self.settings.value("vt_mode2d", "0")) == "0" else 1)
         return w

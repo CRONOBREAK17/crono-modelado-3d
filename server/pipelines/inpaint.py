@@ -67,5 +67,8 @@ def inpaint(rgb: np.ndarray, mask: np.ndarray, margin: float = 0.6) -> np.ndarra
     res = _session().run(None, {"image": img.transpose(2, 0, 1)[None], "mask": mk[None, None]})[0][0]
     res = np.clip(res.transpose(1, 2, 0), 0, 255).astype(np.uint8)
     res = cv2.resize(res, (w, h), interpolation=cv2.INTER_CUBIC)
-    out[y0:y1, x0:x1][m] = res[m]
+    # Fundido suave en el borde de la máscara: sin costuras ni escalones al pegar el relleno.
+    wgt = cv2.GaussianBlur(cv2.dilate(m.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(np.float32), (0, 0), 1.5)
+    wgt = np.maximum(wgt, m.astype(np.float32))[..., None]
+    out[y0:y1, x0:x1] = (res * wgt + crop * (1 - wgt)).round().astype(np.uint8)
     return out
