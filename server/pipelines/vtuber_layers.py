@@ -383,29 +383,31 @@ def build(image_path: Path, out_dir: Path, progress=lambda f, m: None) -> dict:
         rgb = rgb[idx[0], idx[1]]
 
     progress(0.35, "Cuerpo sin la cabeza (relleno con IA)")
-    # La capa de la cara es sólo la piel de la cara (con ojos y boca): los mechones del borde del óvalo se
-    # quedan en el cuerpo con su dibujo original, en vez de taparse con una mancha de piel.
-    d_skin0 = _delta(_lab(rgb), A["skin_lab"])
-    feat_d = _dilate(A["features"], max(3, int(A["face_w"] * 0.03)))
-    face_skin = A["oval"] & ((d_skin0 < 22) | feat_d) & ~A["hair_front"]
-    face_skin = _fill_holes(_close(face_skin, max(2, int(A["face_w"] * 0.015)))) & A["oval"]
-    if face_skin.sum() < 0.5 * A["oval"].sum():  # piel rara (pintura, máscara): mejor el óvalo entero
-        face_skin = A["oval"]
-    body_hole = _dilate(face_skin | A["hair_front"] | A["features"], max(3, int(A["face_w"] * 0.02)))
-    # El fondo cerca de la cabeza se pinta del color del pelo: así el relleno sale a pelo y no a blanco.
+    # Debajo de la cabeza el cuerpo queda liso, del color del pelo: el relleno con IA sólo funde el borde.
+    # Si la IA rellenara todo el hueco inventaría ojos y otra cara («cabeza fantasma» al girar).
+    body_hole = _dilate(A["oval"] | A["hair_front"] | A["features"], max(3, int(A["face_w"] * 0.025)))
     hair_rgb = cv2.cvtColor(np.uint8([[[(A["hair_lab"][0] * 255 / 100), A["hair_lab"][1] + 128,
                                        A["hair_lab"][2] + 128]]]), cv2.COLOR_LAB2RGB)[0, 0]
     src = rgb.copy()
     src[bg] = hair_rgb
-    body_rgb = INP.inpaint(src, body_hole & (alpha > 0.02), margin=0.5)
+    src[body_hole] = hair_rgb
+    ring = body_hole & ~_erode(body_hole, max(4, int(A["face_w"] * 0.06)))
+    body_rgb = INP.inpaint(src, ring & (alpha > 0.02), margin=0.5)
+    body_rgb[body_hole & ~ring] = hair_rgb
+    body_rgb = np.where(_dilate(body_hole, 2)[..., None],
+                        cv2.GaussianBlur(body_rgb, (0, 0), 2.0), body_rgb).astype(np.uint8)
     body_alpha = alpha.copy()
 
     progress(0.55, "Cara limpia (sin ojos, boca ni flequillo)")
-    face_hole = _dilate(A["features"], max(3, int(A["face_w"] * 0.03))) | (A["hair_front"] & _dilate(A["oval"], 6))
+    # Se borran ojos, cejas y boca, pero no los mechones que cruzan cerca de los ojos: esos no tienen capa
+    # propia y, si se borraran, quedaría una mancha de piel junto al ojo.
+    feat_d = _dilate(A["features"], max(3, int(A["face_w"] * 0.03)))
+    near_hair = A["hair"] & ~_dilate(A["features"], max(3, int(A["face_w"] * 0.02))) & ~A["hair_front"]
+    face_hole = (feat_d & ~near_hair) | (A["hair_front"] & _dilate(A["oval"], 6))
     face_src = rgb.copy()
     face_src[~A["fg"]] = np.uint8(A["skin"])
     face_rgb = INP.inpaint(face_src, face_hole & _dilate(A["oval"], 6), margin=0.3)
-    face_alpha = _feather(_dilate(face_skin, 1), 1.2) * alpha
+    face_alpha = _feather(_dilate(A["oval"], 2), 1.5) * alpha
 
     progress(0.75, "Separando ojos, iris, pestañas, cejas y boca")
     parts = []

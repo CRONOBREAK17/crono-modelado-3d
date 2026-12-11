@@ -320,7 +320,8 @@ function deform(m, now) {
     const w = m.weights[k];
     if (w > 0) {
       const u = clamp((x - fx) / (f.width * 0.65), -1.6, 1.6), v = clamp((y - fy) / (f.height * 0.7), -1.6, 1.6);
-      const d = m.group === "body" ? -0.35 : depth;
+      // Ojos, cejas y boca van pegados a la cara: si se separan mucho se ve «otro ojo» detrás al girar.
+      const d = m.group === "body" ? -0.35 : (m.group === "eye" || m.group === "brow" || m.group === "mouth") ? 1 + (depth - 1) * 0.3 : depth;
       let dx = yaw * f.width * 0.1 * d * (1 - 0.3 * u * u);
       let dy = pitch * f.height * 0.065 * d * (1 - 0.3 * v * v);
       // lado que se aleja: se comprime un poco
