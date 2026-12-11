@@ -4,7 +4,7 @@
     se separa en capas y queda listo para moverse (parpadea, respira, mueve el pelo, gira y habla).
   · Avatar 3D (.vrm): necesita el CUERPO ENTERO en 3D. Se crea desde una descripción, una imagen de cuerpo
     entero o el modelo 3D actual, y se le pone esqueleto, física del pelo y expresiones.
-  · En vivo: cámara (cara) y micrófono (boca) en tu PC, expresiones con teclas 1-7, fondo transparente o
+  · En vivo: cámara (cara) y micrófono (boca) en tu PC, expresiones con teclas 1-8, fondo transparente o
     verde y un enlace para OBS.
 
 Antes de cada paso la página pregunta al servidor qué tiene (/vtuber/check) y lo muestra: qué falta, para
@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
 
 EXPRESSIONS = [("neutral", "Normal", "1"), ("alegre", "Alegre", "2"), ("enojado", "Enojado", "3"),
                ("triste", "Triste", "4"), ("sorpresa", "Sorpresa", "5"), ("guino", "Guiño", "6"),
-               ("dormido", "Dormido", "7")]
+               ("dormido", "Dormido", "7"), ("sonrojado", "Sonrojado", "8")]
 BACKGROUNDS = [("Degradado", "grid"), ("Transparente (OBS)", "transparent"), ("Verde (chroma)", "green"),
                ("Azul (chroma)", "blue"), ("Color…", "color")]
 AVATAR_KINDS = ("vtuber", "vtuber3d")
@@ -156,7 +156,7 @@ class VtuberPage(QWidget):
                                         "Un personaje 3D de cuerpo entero con esqueleto y expresiones, para "
                                         "VSeeFace, Warudo o VNyan."), "2 · Avatar 3D")
         self.tabs.addTab(self.win._page(self._tab_live(), "EN VIVO", "Cámara, micrófono y OBS",
-                                        "Tu cara mueve al avatar y tu voz su boca. Expresiones con teclas 1-7."),
+                                        "Tu cara mueve al avatar y tu voz su boca. Expresiones con teclas 1-8."),
                          "3 · En vivo")
         left = QWidget()
         left.setObjectName("pane")
