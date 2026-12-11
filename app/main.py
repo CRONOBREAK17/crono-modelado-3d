@@ -17,7 +17,7 @@ import httpx
 from PySide6.QtCore import QSettings, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QIcon, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QGridLayout, QGroupBox, QHBoxLayout,
+    QAbstractSpinBox, QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QGridLayout, QGroupBox, QHBoxLayout,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
     QProgressBar, QProgressDialog, QPushButton, QSizePolicy, QSpinBox, QSplitter, QStackedWidget, QStatusBar,
     QScrollArea, QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget, QWidgetAction, QMenu, QButtonGroup,
@@ -66,7 +66,7 @@ STEPS = [
     ("animar", "🦴", "Animar", [(5, "🦴  Esqueleto y animación")]),
     ("salida", "🚀", "Exportar", [(6, "📦  Exportar"), (7, "🖨  Imprimir 3D")]),
 ]
-GALLERY_FILTERS = [("all", "Todo"), ("3d", "Modelos 3D"), ("vtuber", "VTuber"), ("active", "En curso")]
+GALLERY_FILTERS = [("all", "Todo"), ("3d", "3D"), ("vtuber", "VTuber"), ("active", "En curso")]
 # Cabecera de cada pestaña: (etiqueta pequeña, título, descripción).
 TAB_INFO = {
     "image": ("IMAGEN A 3D", "De una imagen a un modelo", "Sube una foto o dibujo y la IA crea la malla con textura."),
@@ -555,7 +555,7 @@ class MainWindow(QMainWindow):
 
         # Izquierda: herramientas
         self.tabs = QTabWidget()
-        self.tabs.setMinimumWidth(420)
+        self.tabs.setMinimumWidth(290)
         self.tabs.tabBar().hide()   # se navega con los pasos de arriba
         self.tabs.addTab(self._page(self._tab_image(), *TAB_INFO["image"]), "Imagen")
         self.tabs.addTab(self._page(self._tab_text(), *TAB_INFO["text"]), "Texto")
@@ -585,7 +585,11 @@ class MainWindow(QMainWindow):
         cl.setSpacing(6)
         self.current_label = QLabel("Modelo actual: ninguno")
         self.current_label.setObjectName("chip")
-        cl.addWidget(self.current_label, 0, Qt.AlignLeft)
+        self._center_bar = QHBoxLayout()
+        self._center_bar.setSpacing(6)
+        self._center_bar.addWidget(self.current_label, 0, Qt.AlignLeft)
+        self._center_bar.addStretch(1)
+        cl.addLayout(self._center_bar)
         cl.addWidget(self.view, 1)
 
         # Derecha: historial
@@ -655,14 +659,15 @@ class MainWindow(QMainWindow):
         dl.addWidget(self.detail)
         btns = QHBoxLayout()
         btns.setSpacing(6)
-        self.btn_use = QPushButton("✓  Usar")
+        self.btn_use = QPushButton("✓ Usar")
         self.btn_use.setObjectName("primarySmall")
         self.btn_use.clicked.connect(self._use_selected)
         self.btn_folder = QPushButton("📁")
         self.btn_folder.setToolTip("Abrir carpeta")
-        self.btn_folder.setFixedWidth(42)
+        self.btn_folder.setFixedWidth(38)
         self.btn_folder.clicked.connect(self._open_job_folder)
-        self.btn_compare = QPushButton("⇆  Comparar")
+        self.btn_compare = QPushButton("⇆ Comparar")
+        self.btn_compare.setStyleSheet("padding:8px 6px;")
         self.btn_compare.clicked.connect(self._toggle_compare)
         btns.addWidget(self.btn_use, 1)
         btns.addWidget(self.btn_compare, 1)
@@ -671,7 +676,7 @@ class MainWindow(QMainWindow):
         rl.addWidget(card)
         self._comparing = False
         self._current_url = ""
-        right.setMinimumWidth(350)
+        right.setMinimumWidth(250)
 
         left = QWidget()
         left.setObjectName("pane")
@@ -684,12 +689,18 @@ class MainWindow(QMainWindow):
             pane.setAttribute(Qt.WA_StyledBackground, True)
         outer = QWidget()
         ol = QHBoxLayout(outer)
-        ol.setContentsMargins(10, 10, 10, 6)
+        ol.setContentsMargins(8, 8, 8, 4)
         split.addWidget(left)
         split.addWidget(center)
         split.addWidget(right)
-        split.setStretchFactor(1, 1)
-        split.setSizes([450, 700, 370])
+        from app.layout import SplitFitter, pane_toggle
+
+        # Columnas proporcionales a la ventana; el visor se queda con todo lo que sobra.
+        self.split_fit = SplitFitter(split)
+        self._center_bar.insertWidget(0, pane_toggle(self.split_fit, 0, "◀ Herramientas", "▶ Herramientas",
+                                                     "Plegar o mostrar las herramientas"))
+        self._center_bar.addWidget(pane_toggle(self.split_fit, 2, "Creaciones ▶", "◀ Creaciones",
+                                               "Plegar o mostrar tus creaciones"))
         ol.addWidget(split)
         self.studio = outer
         self.stack.addWidget(outer)
@@ -711,7 +722,8 @@ class MainWindow(QMainWindow):
         self.step_btns: dict[str, QPushButton] = {}
         self.step_group = QButtonGroup(self)
         for n, (key, icon, label, _tools) in enumerate(STEPS, 1):
-            b = QPushButton(f"{icon}\n{n} · {label}")
+            b = QPushButton(f"{icon}\n{label}")
+            b.setToolTip(f"Paso {n}: {label}")
             b.setObjectName("step")
             b.setCheckable(True)
             b.clicked.connect(lambda _=False, k=key: self.show_step(k))
@@ -823,7 +835,25 @@ class MainWindow(QMainWindow):
         d.setObjectName("paneSub")
         d.setWordWrap(True)
         for lb in (k, t, d):
+            lb.setWordWrap(True)
             lay.addWidget(lb)
+        # Que nada obligue a ensanchar el panel: los combos con textos largos se recortan y muestran
+        # el texto completo al abrirlos.
+        for cb in content.findChildren(QComboBox):
+            cb.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            cb.setMinimumContentsLength(8)
+            cb.view().setMinimumWidth(cb.view().sizeHintForColumn(0) + 30)
+        for sb in content.findChildren(QAbstractSpinBox):
+            sb.setMinimumWidth(70)
+        for fl in [content.layout(), *[w.layout() for w in content.findChildren(QWidget)]]:
+            if isinstance(fl, QFormLayout):   # en paneles estrechos el campo baja debajo de su etiqueta
+                fl.setRowWrapPolicy(QFormLayout.WrapLongRows)
+        for lb in content.findChildren(QLabel):
+            if not lb.wordWrap() and lb.minimumSizeHint().width() > 150:
+                lb.setWordWrap(True)
+        for btn in content.findChildren(QPushButton):   # botones con texto largo: se ajustan al panel
+            if btn.sizeHint().width() > 260:
+                btn.setMinimumWidth(120)
         lay.addSpacing(12)
         form = content.layout()
         if isinstance(form, QFormLayout):
@@ -2095,12 +2125,12 @@ class MainWindow(QMainWindow):
         bg = palette(self.theme_name)["viewer_bg"]
         frag = quote(json.dumps({"items": items[:4], "bg": bg}))
         self._comparing = True
-        self.btn_compare.setText("Salir de comparar")
+        self.btn_compare.setText("✕ Salir")
         self.view.setUrl(QUrl(f"{self.server_url}/viewer/compare.html#{frag}"))
 
     def _exit_compare(self):
         self._comparing = False
-        self.btn_compare.setText("Comparar")
+        self.btn_compare.setText("⇆ Comparar")
         url = f"{self.server_url}/viewer/"
         if self._current_url:
             url += "?model=" + quote(self._current_url, safe="")
@@ -2175,6 +2205,9 @@ def main():
         crash.mark_clean_exit()
         sys.exit(1)
     holder["w"] = w
+    from app.layout import fit_window
+
+    fit_window(w)
     w.show()
     sys.exit(app.exec())
 

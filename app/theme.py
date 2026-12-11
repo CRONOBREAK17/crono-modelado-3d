@@ -135,6 +135,9 @@ QPushButton#primarySmall {{ background:{grad}; color:#ffffff; font-weight:600; b
 QPushButton#primarySmall:hover {{ color:#ffffff; border:1px solid rgba(255,255,255,0.65); }}
 QToolButton#iconBtn {{ font-size:13pt; padding:4px 10px; }}
 QToolButton#iconBtn::menu-indicator {{ image:none; width:0; }}
+QPushButton#ghost {{ background:transparent; border:1px solid {p['border_soft']}; border-radius:11px;
+    padding:3px 10px; font-size:8.5pt; color:{p['muted']}; }}
+QPushButton#ghost:hover {{ color:{p['accent']}; border:1px solid {p['accent3']}; }}
 QLabel#detailTitle {{ font-weight:600; color:{p['text']}; }}
 QPlainTextEdit#detail {{ background:transparent; border:none; padding:0; color:{p['muted']}; }}
 QListWidget#gallery::item, QListWidget#gallery::item:selected, QListWidget#gallery::item:hover {{

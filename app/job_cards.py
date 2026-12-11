@@ -14,7 +14,7 @@ from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequ
 from PySide6.QtWidgets import QListView, QListWidget, QStyle, QStyledItemDelegate
 
 ROLE_JOB = Qt.UserRole + 1          # dict del trabajo
-CARD_W, CARD_H = 156, 196
+CARD_W, CARD_H = 140, 182
 
 # Icono y familia de cada tipo de trabajo (para el filtro y el placeholder sin miniatura).
 KIND_ICON = {

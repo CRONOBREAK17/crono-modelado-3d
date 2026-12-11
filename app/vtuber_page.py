@@ -148,7 +148,7 @@ class VtuberPage(QWidget):
         root.addWidget(split)
 
         self.tabs = QTabWidget()
-        self.tabs.setMinimumWidth(420)
+        self.tabs.setMinimumWidth(290)
         self.tabs.addTab(self.win._page(self._tab_2d(), "VTUBER 2D · FUNCIONA SIN GPU", "Tu VTuber 2D en 2 pasos",
                                         "Un personaje dibujado que parpadea, respira, mueve el pelo, gira la cabeza "
                                         "y habla. Lo más rápido para empezar a hacer stream."), "1 · VTuber 2D")
@@ -182,12 +182,14 @@ class VtuberPage(QWidget):
         cl.setContentsMargins(4, 10, 4, 4)
         self.view_label = QLabel("Modelo: ninguno")
         self.view_label.setObjectName("muted")
-        cl.addWidget(self.view_label)
+        self._center_bar = QHBoxLayout()
+        self._center_bar.addWidget(self.view_label, 1)
+        cl.addLayout(self._center_bar)
         cl.addWidget(self.view, 1)
         # Tarjeta de estado abajo al centro: qué se está creando, cuánto va y si salió bien o mal.
         self.job_card = QFrame()
         self.job_card.setObjectName("card")
-        self.job_card.setMinimumWidth(420)
+        self.job_card.setMinimumWidth(300)
         self.job_card.setMaximumWidth(620)
         jl = QVBoxLayout(self.job_card)
         jl.setContentsMargins(16, 10, 16, 12)
@@ -291,13 +293,18 @@ class VtuberPage(QWidget):
         self.btn_psd.hide()
         rl.addWidget(self.btn_psd)
         self.pending_psd: str | None = None
-        right.setMinimumWidth(260)
+        right.setMinimumWidth(240)
 
         split.addWidget(left)
         split.addWidget(center)
         split.addWidget(right)
-        split.setStretchFactor(1, 1)
-        split.setSizes([450, 750, 290])
+        from app.layout import SplitFitter, pane_toggle
+
+        self.split_fit = SplitFitter(split, left=(0.22, 320, 420), right=(0.17, 250, 320))
+        self._center_bar.insertWidget(0, pane_toggle(self.split_fit, 0, "◀ Pasos", "▶ Pasos",
+                                                     "Plegar o mostrar los pasos"))
+        self._center_bar.addWidget(pane_toggle(self.split_fit, 2, "Mis VTubers ▶", "◀ Mis VTubers",
+                                               "Plegar o mostrar tus VTubers y la paleta"))
 
     def _model_combo(self, models: list, key: str) -> QComboBox:
         cb = QComboBox()
