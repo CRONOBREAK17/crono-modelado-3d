@@ -563,6 +563,57 @@ def vtuber(ctx, params: dict) -> None:
                       f"{info['hair_chains']} mechones con física" + ("" if guide.get("face") else " · sin cara"))
 
 
+# ----------------------------------------------------------- vtuber 2D
+def vtuber_character(ctx, params: dict) -> None:
+    """Crea con IA la imagen de un personaje para VTuber 2D (de frente, de pecho para arriba).
+    GPU: Animagine XL 4.0 si está descargado (o SDXL-Turbo). CPU: SD-Turbo. Varias opciones con count."""
+    prompt = (params.get("prompt") or "").strip()
+    if not prompt:
+        raise ValueError("Describe a tu personaje (pelo, ojos, ropa…)")
+    count = max(1, min(4, int(params.get("count") or 1)))
+    seed = int(params.get("seed", 1234))
+    gpu = use_gpu(params.get("engine", "auto"))
+    if gpu:
+        from . import gpu_models as gm
+
+        how = "Animagine XL 4.0" if gm.anime_ready() else "SDXL-Turbo"
+        make = gm.vtuber_image
+    else:
+        from . import cpu_models as cm
+
+        if not (cm.available() and cm.turbo_ready()):
+            raise RuntimeError("Para crear el personaje sin GPU falta «SD-Turbo» y el motor CPU (Requisitos). "
+                               "También puedes subir tu propia imagen.")
+        how, make = "SD-Turbo en CPU", cm.vtuber_image
+    for i in range(count):
+        ctx.progress(0.05 + 0.9 * i / count, f"Dibujando opción {i + 1} de {count} ({how})")
+        out = make(prompt, ctx.dir / f"personaje_{i + 1}.png", seed=seed + i)
+        ctx.add_output(f"image_{i + 1}" if i else "image", out)
+    if gpu:
+        gm.unload_all()
+    else:
+        cm.unload_all()
+    ctx.progress(1.0, f"Listo: {count} opción(es) con {how}. Elige una y pulsa «Convertir en VTuber 2D»")
+
+
+def vtuber2d(ctx, params: dict) -> None:
+    """Una imagen de frente -> modelo VTuber 2D por capas (parts/*.png + rig.json) para el visor
+    vtuber2d.html. Corre en CPU o GPU (rembg, MediaPipe y LaMa con ONNX)."""
+    from . import inpaint as INP
+    from . import vtuber_layers as V2
+
+    if not V2.ready():
+        raise RuntimeError("Falta «Puntos de la cara (MediaPipe)» para VTuber 2D: descárgalo en Requisitos.")
+    img = resolve_input(ctx, params)
+    rig = V2.build(img, ctx.dir / "vtuber2d", progress=lambda f, m: ctx.progress(0.02 + 0.95 * f, m))
+    ctx.add_output("rig", ctx.dir / "vtuber2d" / "rig.json")
+    ctx.add_output("preview", ctx.dir / "vtuber2d" / "preview.png")
+    ctx.job.params["_vtuber2d"] = {"parts": [p["id"] for p in rig["parts"]], "lama": INP.ready(),
+                                   "brows": len(rig["brows"])}
+    fill = "LaMa" if INP.ready() else "relleno básico (descarga «Relleno con IA (LaMa)» para mejor calidad)"
+    ctx.progress(1.0, f"Listo: {len(rig['parts'])} capas · relleno con {fill}")
+
+
 # -------------------------------------------------------------------- rig
 ANIM_CLIPS = ("idle", "walk", "run", "jump", "climb", "swim", "fly", "crawl", "flex")
 SPECIES = ("auto", "humanoid", "quadruped", "bird", "snake", "fish", "spider", "insect", "dragon", "generic")
@@ -805,7 +856,7 @@ def import_model(ctx, params: dict) -> None:
     """Convierte un modelo del disco (GLB/OBJ/FBX/PLY) a GLB para verlo y encadenarlo."""
     src = resolve_input(ctx, params)
     out = ctx.dir / "model.glb"
-    if src.suffix.lower() == ".glb":
+    if src.suffix.lower() in (".glb", ".vrm"):  # un .vrm es un GLB con la extensión VRM: se guarda igual
         shutil.copy(src, out)
     elif src.suffix.lower() == ".fbx":
         ctx.progress(0.3, "Convirtiendo FBX con Blender")
@@ -1050,6 +1101,8 @@ RUNNERS = {
     "parts": separate_parts,
     "rig": rig,
     "vtuber": vtuber,
+    "vtuber2d": vtuber2d,
+    "vtuber_character": vtuber_character,
     "export": export,
     "print3d": print3d,
     "uv": smart_uv,

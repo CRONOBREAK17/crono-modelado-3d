@@ -47,6 +47,8 @@ KIND_LABEL = {
     "parts": "Partes",
     "rig": "Rig",
     "vtuber": "Avatar VTuber",
+    "vtuber2d": "VTuber 2D",
+    "vtuber_character": "Personaje VTuber",
     "export": "Exportar",
     "print3d": "Impresión 3D",
     "uv": "Smart UV",
@@ -402,7 +404,12 @@ class MainWindow(QMainWindow):
         self.btn_req.setText("Requisitos")
         self.btn_req.setCheckable(True)
         self.btn_req.clicked.connect(lambda: self.show_page("req"))
+        self.btn_vtuber = QToolButton()
+        self.btn_vtuber.setText("VTuber")
+        self.btn_vtuber.setCheckable(True)
+        self.btn_vtuber.clicked.connect(lambda: self.show_page("vtuber"))
         tb.addWidget(self.btn_studio)
+        tb.addWidget(self.btn_vtuber)
         tb.addWidget(self.btn_req)
         tb.addSeparator()
         self.act_open = QAction("Abrir modelo…", self)
@@ -442,9 +449,10 @@ class MainWindow(QMainWindow):
         tb.addWidget(self.btn_dl)
 
     def show_page(self, name: str):
-        self.stack.setCurrentWidget(self.req_page if name == "req" else self.studio)
+        self.stack.setCurrentWidget({"req": self.req_page, "vtuber": self.vt_page}.get(name, self.studio))
         self.btn_req.setChecked(name == "req")
-        self.btn_studio.setChecked(name != "req")
+        self.btn_vtuber.setChecked(name == "vtuber")
+        self.btn_studio.setChecked(name not in ("req", "vtuber"))
 
     def _on_viewer_crashed(self, code: int):
         self.statusBar().showMessage("El visor 3D se cerró (controlador de vídeo); la app sigue bien.", 10000)
@@ -611,6 +619,10 @@ class MainWindow(QMainWindow):
         self.studio = outer
         self.stack.addWidget(outer)
         self.stack.addWidget(self.req_page)
+        from app.vtuber_page import VtuberPage
+
+        self.vt_page = VtuberPage(self)
+        self.stack.addWidget(self.vt_page)
         self.setCentralWidget(self.stack)
 
     def _page(self, content: QWidget, kicker: str, title: str, sub: str) -> QScrollArea:
@@ -654,6 +666,8 @@ class MainWindow(QMainWindow):
                 w = getattr(self, f"{key}_widget", None)
             else:
                 w = getattr(self, key, None)
+                if w is None:
+                    w = getattr(self.vt_page, key, None)
             if not isinstance(w, QWidget):
                 continue
             set_tip(w, title, what, when, tip)
@@ -1188,39 +1202,11 @@ class MainWindow(QMainWindow):
         mf.addRow(mb)
         f.addRow(mbox)
 
-        vbox = QGroupBox("Avatar VTuber (.vrm)")
-        vf = QFormLayout(vbox)
-        vnote = QLabel("Para un personaje de cuerpo entero, de frente y con los brazos un poco separados. Crea el "
-                       "esqueleto humanoide en pose T, la física del pelo, la boca que se abre y expresiones "
-                       "(A I U E O, parpadeo, mirar, alegre, enojado, triste, divertido y sorpresa). Se abre en "
-                       "VSeeFace, Warudo, VMagicMirror o VNyan.")
-        vnote.setWordWrap(True)
-        vnote.setObjectName("muted")
-        vf.addRow(vnote)
-        self.vt_title = QLineEdit(str(self.settings.value("vt_title", "Mi avatar")))
-        vf.addRow("Nombre", self.vt_title)
-        self.vt_author = QLineEdit(str(self.settings.value("vt_author", "")))
-        self.vt_author.setPlaceholderText("Tu nombre o el de tu estudio")
-        vf.addRow("Autor", self.vt_author)
-        self.vt_height = QDoubleSpinBox()
-        self.vt_height.setRange(0.5, 3.0)
-        self.vt_height.setSingleStep(0.05)
-        self.vt_height.setDecimals(2)
-        self.vt_height.setSuffix(" m")
-        self.vt_height.setValue(float(self.settings.value("vt_height", 1.6)))
-        vf.addRow("Altura", self.vt_height)
-        self.vt_hair = QSpinBox()
-        self.vt_hair.setRange(0, 16)
-        self.vt_hair.setSpecialValueText("Automático")
-        vf.addRow("Mechones con física", self.vt_hair)
-        self.vt_commercial = QCheckBox("Permitir uso comercial (lo que marque la licencia del VRM)")
-        self.vt_commercial.setChecked(str(self.settings.value("vt_commercial", "true")) == "true")
-        vf.addRow(self.vt_commercial)
-        vb = QPushButton("Crear avatar VTuber (.vrm)")
-        vb.setMinimumHeight(38)
-        vb.clicked.connect(self.run_vtuber)
-        vf.addRow(vb)
-        f.addRow(vbox)
+        vmove = QLabel("¿Buscas el avatar VTuber (.vrm)? Ahora tiene su propio apartado: botón «VTuber» "
+                       "arriba, con VTuber 2D, avatar 3D y en vivo con cámara y micrófono.")
+        vmove.setWordWrap(True)
+        vmove.setObjectName("muted")
+        f.addRow(vmove)
         return w
 
     def run_mocap(self):
@@ -1776,6 +1762,7 @@ class MainWindow(QMainWindow):
                 self._on_job_finished(j)
             elif j["status"] == "error" and old.get("status") != "error" and (old or jid == follow):
                 self._on_job_failed(j)
+        self.vt_page.on_jobs(self.jobs, prev)
         self._update_viewer_busy()
 
     def _on_job_failed(self, j: dict):
@@ -1807,6 +1794,8 @@ class MainWindow(QMainWindow):
             self.view.run_js(f"window.setBusy && window.setBusy({json.dumps(state)})")
 
     def _on_job_finished(self, job: dict):
+        if job.get("kind") == "import":
+            self.vt_page.check_vrm_import(job)
         if job["id"] in self.pending_downloads:
             info = self.pending_downloads.pop(job["id"])
             dest, ue_dest = info["dest"], info["ue_dest"]
@@ -1956,6 +1945,7 @@ class MainWindow(QMainWindow):
             return
         for t in active:
             self.dl.pause(t.comp.id) if t.comp.kind != "env" else self.dl.cancel(t.comp.id)
+        self.vt_page.shutdown()
         self.view.shutdown()
         self._stop_local_server()
         super().closeEvent(e)

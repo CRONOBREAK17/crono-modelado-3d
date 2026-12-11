@@ -128,6 +128,80 @@ def get_file(rel_path: str):
     return FileResponse(path)
 
 
+# ----------------------------------------------------------- VTuber en vivo
+from fastapi import WebSocket, WebSocketDisconnect  # noqa: E402
+
+
+@app.get("/vtuber/devices")
+def vtuber_devices():
+    from . import tracking
+
+    try:
+        cams = tracking.list_cameras()
+    except Exception as exc:  # noqa: BLE001
+        cams, err = [], str(exc)
+    else:
+        err = ""
+    return {"cameras": cams, "mics": tracking.list_mics(), "error": err}
+
+
+@app.post("/vtuber/track")
+def vtuber_track(config_json: str = Form("{}")):
+    """{"camera": 0 | -1 (sin cámara), "mic": true, "mic_device": índice, "fps": 30, "width": 640}"""
+    from . import tracking
+
+    try:
+        c = json.loads(config_json or "{}")
+    except json.JSONDecodeError as exc:
+        raise HTTPException(400, f"No es JSON: {exc}") from exc
+    cam = c.get("camera", 0)
+    return tracking.TRACKER.start(camera=None if cam is None else int(cam), mic=bool(c.get("mic", True)),
+                                  mic_device=c.get("mic_device"), width=int(c.get("width") or 640),
+                                  fps=int(c.get("fps") or 30))
+
+
+@app.post("/vtuber/stop")
+def vtuber_stop():
+    from . import tracking
+
+    return tracking.TRACKER.stop()
+
+
+@app.post("/vtuber/calibrate")
+def vtuber_calibrate():
+    from . import tracking
+
+    return tracking.TRACKER.calibrate()
+
+
+@app.get("/vtuber/status")
+def vtuber_status():
+    from . import tracking
+
+    seq, state = tracking.TRACKER.snapshot()
+    return {**tracking.TRACKER.status, "state": state}
+
+
+@app.websocket("/vtuber/ws")
+async def vtuber_ws(ws: WebSocket):
+    """Manda el último estado del seguimiento ~30 veces por segundo a cada visor conectado."""
+    import asyncio
+
+    from . import tracking
+
+    await ws.accept()
+    last = -1
+    try:
+        while True:
+            seq, state = tracking.TRACKER.snapshot()
+            if seq != last and tracking.TRACKER.status.get("running"):
+                await ws.send_text(json.dumps(state))
+                last = seq
+            await asyncio.sleep(1 / 60)
+    except (WebSocketDisconnect, RuntimeError):
+        pass
+
+
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 
 app.mount("/viewer", StaticFiles(directory=config.ROOT / "viewer", html=True), name="viewer")

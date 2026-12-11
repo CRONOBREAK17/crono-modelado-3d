@@ -131,7 +131,7 @@ Install-Reqs (Join-Path $Vendor "Hunyuan3D-2.1\requirements.txt")
 # Versiones fijas: las últimas (diffusers 0.36+, transformers 5, hub 1.x) piden PyTorch 2.6+ (torch.accelerator).
 uv pip install --python $Py @UvArgs "diffusers==0.34.0" "transformers==4.46.3" "accelerate==1.1.1" "peft==0.15.2" "huggingface_hub==0.34.4" "rembg[gpu]" onnxruntime-gpu pybind11 ninja spandrel einops jaxtyping typeguard omegaconf scikit-image
 # Animación desde video: MediaPipe sin sus dependencias (traería opencv-contrib, que choca con el headless).
-uv pip install --python $Py @UvArgs absl-py flatbuffers matplotlib opencv-python-headless
+uv pip install --python $Py @UvArgs absl-py flatbuffers matplotlib opencv-python-headless sounddevice
 uv pip install --python $Py @UvArgs --no-deps mediapipe==1.3.0
 uv pip install --python $Py @UvArgs -e (Join-Path $Vendor "Hunyuan3D-2")
 

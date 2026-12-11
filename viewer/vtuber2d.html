@@ -1,0 +1,466 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>CRONO VTuber 2D</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; }
+  body.bg-grid { background: #14121f radial-gradient(circle at 50% 40%, #2a2350 0, #0d0b16 70%); }
+  body.bg-green { background: #00ff00; }
+  body.bg-blue { background: #0000ff; }
+  canvas { display: block; width: 100vw; height: 100vh; touch-action: none; }
+  #msg { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+         color: #b9b2ff; font: 15px "Segoe UI", sans-serif; pointer-events: none; text-align: center; }
+  #hud { position: fixed; left: 10px; bottom: 8px; color: #9c95d8; font: 12px "Segoe UI", sans-serif;
+         background: #0008; padding: 4px 8px; border-radius: 8px; display: none; }
+  body.ui #hud { display: block; }
+</style>
+</head>
+<body class="bg-grid">
+<canvas id="c"></canvas>
+<div id="msg">Cargando el modelo…</div>
+<div id="hud"></div>
+<script>
+"use strict";
+// Visor VTuber 2D de CRONO: capas de una imagen deformadas con mallas (WebGL2), sin SDK externo.
+// Parámetros: ?rig=<url de rig.json> &bg=grid|transparent|green|blue|#rrggbb &ui=1 &track=1 &zoom=1
+const Q = new URLSearchParams(location.search);
+const send = (o) => console.log("@crono " + JSON.stringify(o));
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const smooth = (e0, e1, x) => { const t = clamp((x - e0) / (e1 - e0), 0, 1); return t * t * (3 - 2 * t); };
+
+// ------------------------------------------------------------------ estado
+// Lo que se ve es P (suavizado); T es el objetivo (seguimiento, sliders o modo automático).
+const P = { yaw: 0, pitch: 0, roll: 0, eyeL: 1, eyeR: 1, gazeX: 0, gazeY: 0, mouth: 0, smile: 0,
+            browY: 0, browTilt: 0, bodyX: 0, bodyRoll: 0, breath: 0, cheek: 0 };
+const T = Object.assign({}, P);
+const S = {   // ajustes (los cambia la app)
+  auto: true, blink: true, breath: true, physics: 1.0, headGain: 1.0, smoothing: 0.35, mirror: false,
+  expression: "neutral", exprWeight: 1, tracking: false, lipsync: true, zoom: parseFloat(Q.get("zoom") || "1"),
+  panX: 0, panY: 0,
+};
+const EXPR = {     // expresiones: cuánto suman a cada parámetro
+  neutral: {},
+  alegre: { smile: 1, eyeL: -0.45, eyeR: -0.45, browY: 0.3, cheek: 1 },
+  enojado: { browY: -0.5, browTilt: -1, smile: -0.4, eyeL: -0.15, eyeR: -0.15 },
+  triste: { browY: 0.25, browTilt: 1, smile: -0.6, eyeL: -0.25, eyeR: -0.25 },
+  sorpresa: { browY: 1, eyeL: 0.15, eyeR: 0.15, mouth: 0.55 },
+  guino: { eyeR: -1, smile: 0.6 },
+  dormido: { eyeL: -1, eyeR: -1, pitch: 0.25 },
+};
+
+let rig = null, base = "", gl = null, prog = null, parts = [], cavity = null, viewW = 1, viewH = 1;
+const canvas = document.getElementById("c");
+document.body.className = "bg-grid" + (Q.get("ui") === "1" ? " ui" : "");
+
+function setBackground(bg) {
+  bg = bg || "grid";
+  document.body.style.background = "";
+  document.body.classList.remove("bg-grid", "bg-green", "bg-blue");
+  if (bg === "transparent") document.body.style.background = "transparent";
+  else if (bg.startsWith("#")) document.body.style.background = bg;
+  else document.body.classList.add("bg-" + bg);
+}
+setBackground(Q.get("bg") || "grid");
+
+// ------------------------------------------------------------------ WebGL
+const VS = `#version 300 es
+in vec2 aPos; in vec2 aUV; uniform vec4 uView; out vec2 vUV;
+void main(){ vUV = aUV; vec2 p = aPos * uView.xy + uView.zw; gl_Position = vec4(p.x, -p.y, 0., 1.); }`;
+const FS = `#version 300 es
+precision mediump float; in vec2 vUV; uniform sampler2D uTex; uniform float uAlpha; uniform float uCut;
+uniform vec3 uTint; out vec4 o;
+void main(){ vec4 c = texture(uTex, vUV); if (c.a < uCut) discard; o = vec4(c.rgb * uTint, c.a) * uAlpha; }`;
+
+function compile(type, src) {
+  const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+function initGL() {
+  gl = canvas.getContext("webgl2", { alpha: true, premultipliedAlpha: true, stencil: true, antialias: true,
+                                     preserveDrawingBuffer: false });
+  if (!gl) throw new Error("Tu tarjeta no tiene WebGL2");
+  prog = gl.createProgram();
+  gl.attachShader(prog, compile(gl.VERTEX_SHADER, VS));
+  gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FS));
+  gl.linkProgram(prog);
+  gl.useProgram(prog);
+  prog.aPos = gl.getAttribLocation(prog, "aPos");
+  prog.aUV = gl.getAttribLocation(prog, "aUV");
+  for (const u of ["uView", "uTex", "uAlpha", "uCut", "uTint"]) prog[u] = gl.getUniformLocation(prog, u);
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+}
+
+function texture(img) {
+  const t = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return t;
+}
+
+// Malla en rejilla sobre el rectángulo de la capa.
+function grid(x, y, w, h, cols, rows) {
+  const n = (cols + 1) * (rows + 1), rest = new Float32Array(n * 2), uv = new Float32Array(n * 2);
+  for (let j = 0, k = 0; j <= rows; j++) for (let i = 0; i <= cols; i++, k++) {
+    uv[k * 2] = i / cols; uv[k * 2 + 1] = j / rows;
+    rest[k * 2] = x + w * i / cols; rest[k * 2 + 1] = y + h * j / rows;
+  }
+  const idx = new Uint16Array(cols * rows * 6);
+  for (let j = 0, k = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
+    const a = j * (cols + 1) + i, b = a + 1, c = a + cols + 1, d = c + 1;
+    idx.set([a, b, c, b, d, c], k); k += 6;
+  }
+  const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+  const pos = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, pos);
+  gl.bufferData(gl.ARRAY_BUFFER, rest, gl.DYNAMIC_DRAW);
+  gl.enableVertexAttribArray(prog.aPos); gl.vertexAttribPointer(prog.aPos, 2, gl.FLOAT, false, 0, 0);
+  const ub = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, ub);
+  gl.bufferData(gl.ARRAY_BUFFER, uv, gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(prog.aUV); gl.vertexAttribPointer(prog.aUV, 2, gl.FLOAT, false, 0, 0);
+  const ib = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
+  gl.bindVertexArray(null);
+  return { vao, pos, rest, cur: new Float32Array(rest), count: idx.length, cols, rows };
+}
+
+function loadImage(url) {
+  return new Promise((ok, bad) => { const i = new Image(); i.onload = () => ok(i); i.onerror = bad; i.src = url; });
+}
+
+// Boca abierta: se dibuja una vez en un lienzo (cavidad, lengua y dientes) y se estira según lo abierta.
+function makeCavity(lip) {
+  const c = document.createElement("canvas"); c.width = 256; c.height = 160;
+  const g = c.getContext("2d");
+  const dark = `rgb(${lip[0] * 0.35 | 0},${lip[1] * 0.18 | 0},${lip[2] * 0.22 | 0})`;
+  g.fillStyle = dark; g.beginPath(); g.ellipse(128, 80, 120, 74, 0, 0, Math.PI * 2); g.fill();
+  g.save(); g.clip();
+  g.fillStyle = "#f4f1f4"; g.fillRect(0, 0, 256, 26);                       // dientes de arriba
+  g.fillStyle = `rgb(${Math.min(255, lip[0] * 1.05) | 0},${lip[1] * 0.55 | 0},${lip[2] * 0.6 | 0})`;
+  g.beginPath(); g.ellipse(128, 150, 92, 52, 0, 0, Math.PI * 2); g.fill();   // lengua
+  g.restore();
+  g.strokeStyle = `rgba(${lip[0] * 0.5 | 0},${lip[1] * 0.25 | 0},${lip[2] * 0.3 | 0},0.9)`; g.lineWidth = 6;
+  g.beginPath(); g.ellipse(128, 80, 120, 74, 0, 0, Math.PI * 2); g.stroke();
+  return c;
+}
+
+// ------------------------------------------------------------------ carga
+async function load(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error("No se pudo leer " + url);
+  rig = await r.json();
+  base = url.slice(0, url.lastIndexOf("/") + 1);
+  if (!gl) initGL();
+  parts = [];
+  for (const p of rig.parts) {
+    const img = await loadImage(base + p.file);
+    const dense = { body: [26, 34], head: [18, 18], hair: [22, 22], eye: [10, 8], brow: [8, 4], mouth: [12, 8] };
+    const [cols, rows] = dense[p.group] || [10, 10];
+    const m = grid(p.x, p.y, p.w, p.h, cols, rows);
+    Object.assign(m, p, { tex: texture(img) });
+    m.weights = headWeights(m);
+    parts.push(m);
+  }
+  const mw = rig.mouth.width;
+  cavity = grid(rig.mouth.center[0] - mw * 0.36, rig.mouth.center[1] - 1, mw * 0.72, mw * 0.5, 12, 6);
+  cavity.tex = texture(makeCavity(rig.mouth.lip || [150, 60, 70]));
+  cavity.group = "mouth"; cavity.depth = 1.25; cavity.weights = new Float32Array(cavity.rest.length / 2).fill(1);
+  physics.reset();
+  document.getElementById("msg").style.display = "none";
+  resize();
+  send({ type: "vtuber_ready", parts: parts.length, width: rig.width, height: rig.height });
+}
+
+// Cuánto sigue cada vértice a la cabeza (1 en la cabeza, 0 en el cuerpo, suave en el cuello).
+function headWeights(m) {
+  const n = m.rest.length / 2, w = new Float32Array(n);
+  const f = rig.face, cx = f.center[0], cy = f.top + 0.42 * f.height;
+  const rx = f.width * 0.95, ry = f.height * 1.0;
+  for (let k = 0; k < n; k++) {
+    if (m.group !== "body") { w[k] = 1; continue; }
+    const x = m.rest[k * 2], y = m.rest[k * 2 + 1];
+    const e = ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2;
+    let v = 1 - smooth(0.55, 1.25, e);
+    v *= 1 - smooth(f.chin, f.chin + 0.35 * f.height, y);   // el pelo largo de abajo no gira con la cabeza
+    w[k] = v;
+  }
+  return w;
+}
+
+// ------------------------------------------------------------------ física del pelo
+// Un muelle amortiguado por grupo: el pelo se queda atrás cuando la cabeza se mueve y luego rebota.
+const physics = {
+  s: { x: 0, y: 0, vx: 0, vy: 0 }, last: null,
+  reset() { this.s = { x: 0, y: 0, vx: 0, vy: 0 }; this.last = null; },
+  step(dt, head) {
+    const k = 60, c = 7.5, s = this.s;
+    if (this.last) {
+      const ax = (head.x - this.last.x) / dt, ay = (head.y - this.last.y) / dt;
+      s.vx -= ax * 0.9; s.vy -= ay * 0.6;
+    }
+    this.last = { x: head.x, y: head.y };
+    const t = performance.now() / 1000;
+    const wind = Math.sin(t * 1.3) * 0.6 + Math.sin(t * 2.7 + 1) * 0.3;
+    s.vx += (-k * s.x - c * s.vx + wind) * dt;
+    s.vy += (-k * s.y - c * s.vy) * dt;
+    s.x = clamp(s.x + s.vx * dt, -40, 40); s.y = clamp(s.y + s.vy * dt, -25, 25);
+  },
+};
+
+// ------------------------------------------------------------------ deformación
+function headOffset() {       // a dónde se movió el centro de la cara (para la física)
+  const f = rig.face;
+  return { x: P.yaw * f.width * 0.1 * S.headGain + P.bodyX + Math.sin(P.roll) * f.height * 0.6,
+           y: P.pitch * f.height * 0.06 * S.headGain };
+}
+
+function deform(m, now) {
+  const f = rig.face, n = m.rest.length / 2, out = m.cur, rest = m.rest;
+  const nx = f.neck[0], ny = f.neck[1], fx = f.center[0], fy = f.center[1];
+  const yaw = P.yaw * S.headGain, pitch = P.pitch * S.headGain, roll = P.roll * S.headGain;
+  const cr = Math.cos(roll), sr = Math.sin(roll);
+  const W = rig.width, H = rig.height;
+  // Respiración y balanceo del cuerpo: giran sobre el centro de abajo.
+  const bx = W / 2, by = H, cb = Math.cos(P.bodyRoll), sb = Math.sin(P.bodyRoll);
+  const eye = m.eye ? rig.eyes[m.eye] : null;
+  const open = m.eye ? clamp(m.eye === "l" ? P.eyeL : P.eyeR, 0, 1.15) : 1;
+  const hairW = m.group === "hair";
+  const depth = m.depth ?? 1;
+  for (let k = 0; k < n; k++) {
+    let x = rest[k * 2], y = rest[k * 2 + 1];
+    // --- rasgos (ojos, cejas, boca) en coordenadas de la cara, antes del giro de cabeza
+    if (eye) {
+      const low = eye.lower, up = eye.upper;
+      if (m.part === "pestanas") {
+        y += (low - up) * (1 - Math.min(open, 1)) * 0.92;
+        if (open > 1) y -= (open - 1) * (low - up) * 0.4;
+      } else {
+        y = low + (y - low) * Math.min(open, 1.1);
+        if (m.part === "iris") {
+          const ew = eye.box[2] - eye.box[0], eh = eye.box[3] - eye.box[1];
+          x += P.gazeX * ew * 0.16; y += P.gazeY * eh * 0.12 * Math.min(open, 1);
+        }
+      }
+      // al sonreír el párpado de abajo sube un poco
+      y -= Math.max(0, P.cheek) * (low - up) * 0.06 * ((y - up) / Math.max(1, low - up));
+    } else if (m.group === "brow" && rig.brows[m.brow]) {
+      const b = rig.brows[m.brow].box, bcx = (b[0] + b[2]) / 2, bcy = (b[1] + b[3]) / 2;
+      const inner = m.brow === "l" ? 1 : -1;           // hacia el centro de la cara
+      const u = (x - bcx) / Math.max(1, b[2] - b[0]);
+      y += -P.browY * f.height * 0.035 + P.browTilt * u * inner * f.height * 0.05;
+    } else if (m.group === "mouth") {
+      const mc = rig.mouth.center, mw = rig.mouth.width;
+      const u = (x - mc[0]) / (mw * 0.5);
+      y -= P.smile * Math.min(1, u * u) * mw * 0.08;    // comisuras arriba al sonreír
+      if (m === cavity) {
+        const top = mc[1] - 1;
+        const h = Math.max(0, P.mouth) * mw * 0.5;
+        y = top + (y - top) / (mw * 0.5) * h - Math.max(0, P.smile) * mw * 0.02;
+        x = mc[0] + (x - mc[0]) * (0.75 + 0.3 * Math.max(0, P.smile) - 0.25 * Math.max(0, P.mouth - 0.6));
+      } else {
+        y += Math.max(0, P.mouth) * mw * 0.05 * (1 - u * u);
+      }
+    }
+    // --- física del pelo de delante: más movimiento en las puntas
+    if (hairW) {
+      const t = smooth(f.top - 0.1 * f.height, f.chin + 0.1 * f.height, y) ** 1.3 * S.physics;
+      x += physics.s.x * t; y += physics.s.y * t * 0.5;
+    }
+    // --- cabeza: paralaje (lo de delante se mueve más) y giro sobre el cuello
+    const w = m.weights[k];
+    if (w > 0) {
+      const u = clamp((x - fx) / (f.width * 0.65), -1.6, 1.6), v = clamp((y - fy) / (f.height * 0.7), -1.6, 1.6);
+      const d = m.group === "body" ? -0.35 : depth;
+      let dx = yaw * f.width * 0.1 * d * (1 - 0.3 * u * u);
+      let dy = pitch * f.height * 0.065 * d * (1 - 0.3 * v * v);
+      // lado que se aleja: se comprime un poco
+      dx += (x - fx) * (-Math.abs(yaw) * 0.06) * (Math.sign(u) === Math.sign(yaw) ? 1 : -0.4);
+      let hx = x + dx * w, hy = y + dy * w;
+      const rx = hx - nx, ry = hy - ny, ang = roll * w;
+      const c2 = Math.cos(ang), s2 = Math.sin(ang);
+      x = nx + rx * c2 - ry * s2; y = ny + rx * s2 + ry * c2;
+    }
+    // --- cuerpo: respirar y balancearse (todo, cabeza incluida)
+    const breathK = smooth(f.chin, H, y) * (1 - smooth(H * 0.85, H, y));
+    y -= P.breath * f.height * 0.012 * breathK;
+    x += (x - W / 2) * P.breath * 0.004 * breathK;
+    const rx2 = x - bx, ry2 = y - by;
+    x = bx + rx2 * cb - ry2 * sb + P.bodyX; y = by + rx2 * sb + ry2 * cb;
+    out[k * 2] = x; out[k * 2 + 1] = y;
+  }
+  gl.bindBuffer(gl.ARRAY_BUFFER, m.pos);
+  gl.bufferSubData(gl.ARRAY_BUFFER, 0, out);
+}
+
+// ------------------------------------------------------------------ automático (sin cámara)
+const auto = { nextBlink: 1.5, blinkT: -1, gazeT: 0, gx: 0, gy: 0 };
+function autoMotion(t, dt) {
+  if (S.breath) T.breath = (Math.sin(t * 2 * Math.PI * 0.22) + 1) / 2;
+  if (!S.tracking) {
+    if (S.auto) {
+      T.yaw = Math.sin(t * 0.37) * 0.25 + Math.sin(t * 0.91) * 0.08;
+      T.pitch = Math.sin(t * 0.29 + 1) * 0.15;
+      T.roll = Math.sin(t * 0.23 + 2) * 0.05;
+      T.bodyRoll = Math.sin(t * 0.31) * 0.012;
+      if (t > auto.gazeT) { auto.gazeT = t + 1.2 + Math.random() * 2.5; auto.gx = (Math.random() - 0.5) * 1.2; auto.gy = (Math.random() - 0.5) * 0.6; }
+      T.gazeX = auto.gx; T.gazeY = auto.gy;
+    }
+    if (S.blink) {
+      if (auto.blinkT < 0 && t > auto.nextBlink) { auto.blinkT = 0; }
+      if (auto.blinkT >= 0) {
+        auto.blinkT += dt;
+        const b = auto.blinkT < 0.08 ? 1 - auto.blinkT / 0.08 : auto.blinkT < 0.2 ? (auto.blinkT - 0.08) / 0.12 : 1;
+        T.eyeL = T.eyeR = b;
+        if (auto.blinkT >= 0.2) { auto.blinkT = -1; auto.nextBlink = t + 2 + Math.random() * 4; }
+      } else { T.eyeL = T.eyeR = 1; }
+    }
+  }
+}
+
+// ------------------------------------------------------------------ seguimiento (servidor)
+let ws = null, lastTrack = 0, track = {};
+function connectTracking() {
+  try { ws && ws.close(); } catch (e) {}
+  ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/vtuber/ws");
+  ws.onmessage = (ev) => { track = JSON.parse(ev.data); lastTrack = performance.now(); };
+  ws.onclose = () => setTimeout(connectTracking, 1500);
+}
+function applyTracking() {
+  const fresh = performance.now() - lastTrack < 600;
+  S.tracking = fresh && !!track.face;
+  if (fresh && track.face) {
+    const m = S.mirror ? -1 : 1;
+    T.yaw = clamp(track.yaw * m, -1, 1); T.pitch = clamp(track.pitch, -1, 1); T.roll = clamp(track.roll * m, -0.6, 0.6);
+    const l = S.mirror ? track.eyeR : track.eyeL, r = S.mirror ? track.eyeL : track.eyeR;
+    T.eyeL = l; T.eyeR = r;
+    T.gazeX = clamp(track.gazeX * m, -1, 1); T.gazeY = clamp(track.gazeY, -1, 1);
+    T.mouth = track.mouth; T.smile = track.smile; T.browY = track.brow;
+    T.bodyX = clamp(track.x * m, -1, 1) * rig.face.width * 0.15;
+  }
+  if (fresh && S.lipsync && track.voice !== undefined && !(track.face && track.mouth > 0.08)) {
+    T.mouth = Math.max(T.mouth * 0.5, track.voice);
+  }
+}
+
+// ------------------------------------------------------------------ dibujo
+function resize() {
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  canvas.width = Math.round(innerWidth * dpr); canvas.height = Math.round(innerHeight * dpr);
+  viewW = canvas.width; viewH = canvas.height;
+}
+addEventListener("resize", resize);
+
+function setView() {
+  // El modelo cabe en la ventana; zoom y desplazamiento con la rueda y arrastrando.
+  const s = Math.min(viewW / rig.width, viewH / rig.height) * 0.98 * S.zoom;
+  const ox = (viewW - rig.width * s) / 2 + S.panX * viewW, oy = (viewH - rig.height * s) / 2 + S.panY * viewH;
+  gl.uniform4f(prog.uView, 2 * s / viewW, 2 * s / viewH, 2 * ox / viewW - 1, 2 * oy / viewH - 1);
+}
+
+function drawMesh(m, alpha = 1, cut = 0.003, tint = [1, 1, 1]) {
+  gl.bindVertexArray(m.vao);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, m.tex);
+  gl.uniform1i(prog.uTex, 0); gl.uniform1f(prog.uAlpha, alpha); gl.uniform1f(prog.uCut, cut);
+  gl.uniform3f(prog.uTint, tint[0], tint[1], tint[2]);
+  gl.drawElements(gl.TRIANGLES, m.count, gl.UNSIGNED_SHORT, 0);
+}
+
+let lastT = performance.now(), fpsN = 0, fpsT = 0, fps = 0;
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (!rig) return;
+  const dt = Math.min(0.05, (now - lastT) / 1000); lastT = now;
+  const t = now / 1000;
+  applyTracking();
+  autoMotion(t, dt);
+  // expresión encima del seguimiento
+  const E = EXPR[S.expression] || {}, ew = S.exprWeight;
+  const goal = Object.assign({}, T);
+  for (const k in E) goal[k] = (goal[k] || 0) + E[k] * ew;
+  if (E.eyeL !== undefined) { goal.eyeL = clamp(goal.eyeL, 0, 1.15); goal.eyeR = clamp(goal.eyeR, 0, 1.15); }
+  const a = 1 - Math.pow(S.smoothing, dt * 30 * (1 / Math.max(0.05, S.smoothing)) * 0.2 + 0.5);
+  for (const k in P) {
+    const fast = k === "eyeL" || k === "eyeR" || k === "mouth";
+    P[k] = lerp(P[k], goal[k] ?? P[k], fast ? Math.min(1, a * 2.2) : a);
+  }
+  physics.step(dt, headOffset());
+
+  gl.viewport(0, 0, viewW, viewH);
+  gl.clearColor(0, 0, 0, 0); gl.clearStencil(0);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+  setView();
+  for (const m of parts) deform(m, t);
+  deform(cavity, t);
+  let cavityDrawn = false;
+  for (const m of parts) {
+    if (m.group === "mouth" && !cavityDrawn && P.mouth > 0.02) {
+      gl.disable(gl.STENCIL_TEST); drawMesh(cavity); cavityDrawn = true;
+    }
+    if (m.part === "blanco") {          // el blanco del ojo marca dónde se puede ver el iris
+      gl.enable(gl.STENCIL_TEST);
+      gl.stencilFunc(gl.ALWAYS, m.eye === "l" ? 1 : 2, 0xff);
+      gl.stencilOp(gl.KEEP, gl.KEEP, gl.REPLACE);
+      drawMesh(m, 1, 0.25);
+      gl.disable(gl.STENCIL_TEST);
+    } else if (m.part === "iris") {
+      gl.enable(gl.STENCIL_TEST);
+      gl.stencilFunc(gl.EQUAL, m.eye === "l" ? 1 : 2, 0xff);
+      gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
+      drawMesh(m);
+      gl.disable(gl.STENCIL_TEST);
+    } else {
+      drawMesh(m);
+    }
+  }
+  if (++fpsN && now - fpsT > 1000) { fps = fpsN; fpsN = 0; fpsT = now; if (Q.get("ui") === "1") hud(); }
+}
+function hud() {
+  document.getElementById("hud").textContent =
+    `${fps} fps · capas ${parts.length} · ${S.tracking ? "cámara" : "automático"} · ${S.expression}`;
+}
+
+// ------------------------------------------------------------------ ratón: zoom y mover
+let drag = null;
+canvas.addEventListener("wheel", (e) => { S.zoom = clamp(S.zoom * (e.deltaY < 0 ? 1.08 : 1 / 1.08), 0.3, 6); e.preventDefault(); },
+                        { passive: false });
+canvas.addEventListener("pointerdown", (e) => { drag = { x: e.clientX, y: e.clientY, px: S.panX, py: S.panY }; });
+addEventListener("pointerup", () => { drag = null; });
+addEventListener("pointermove", (e) => {
+  if (drag) { S.panX = drag.px + (e.clientX - drag.x) / innerWidth; S.panY = drag.py + (e.clientY - drag.y) / innerHeight; }
+  if (!S.tracking && !S.auto && rig) {   // sin cámara ni automático: mira al ratón
+    T.yaw = clamp((e.clientX / innerWidth - 0.5) * 2, -1, 1);
+    T.pitch = clamp((e.clientY / innerHeight - 0.45) * 2, -1, 1);
+    T.gazeX = T.yaw; T.gazeY = T.pitch * 0.6;
+  }
+});
+canvas.addEventListener("dblclick", () => { S.zoom = 1; S.panX = S.panY = 0; });
+const KEYS = { "1": "neutral", "2": "alegre", "3": "enojado", "4": "triste", "5": "sorpresa", "6": "guino", "7": "dormido" };
+addEventListener("keydown", (e) => { if (KEYS[e.key]) { window.vt.setExpression(KEYS[e.key]); } });
+
+// ------------------------------------------------------------------ API para la app
+window.vt = {
+  load: (url) => load(url).catch((e) => { document.getElementById("msg").textContent = e.message; send({ type: "vtuber_error", message: e.message }); }),
+  set: (k, v) => { if (k in S) S[k] = v; else if (k in T) T[k] = v; },
+  setMany: (o) => { for (const k in o) window.vt.set(k, o[k]); },
+  setExpression: (name, w = 1) => { S.expression = name in EXPR ? name : "neutral"; S.exprWeight = w; send({ type: "vtuber_expression", name: S.expression }); },
+  setBackground,
+  snapshot: () => canvas.toDataURL("image/png"),
+  state: () => ({ P, S, tracking: S.tracking, fps }),
+};
+try { initGL(); } catch (e) { document.getElementById("msg").textContent = e.message; }
+connectTracking();
+requestAnimationFrame(frame);
+if (Q.get("rig")) window.vt.load(Q.get("rig"));
+else document.getElementById("msg").textContent = "Crea o abre un modelo VTuber 2D";
+</script>
+</body>
+</html>
