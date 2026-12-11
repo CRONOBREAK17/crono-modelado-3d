@@ -21,7 +21,7 @@ from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QGridLayout, QGroupBox,
-    QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton,
+    QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
     QSizePolicy, QSlider, QSpinBox, QSplitter, QStackedWidget, QTabWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -174,6 +174,34 @@ class VtuberPage(QWidget):
         self.view_label.setObjectName("muted")
         cl.addWidget(self.view_label)
         cl.addWidget(self.view, 1)
+        # Tarjeta de estado abajo al centro: qué se está creando, cuánto va y si salió bien o mal.
+        self.job_card = QFrame()
+        self.job_card.setObjectName("card")
+        self.job_card.setMinimumWidth(420)
+        self.job_card.setMaximumWidth(620)
+        jl = QVBoxLayout(self.job_card)
+        jl.setContentsMargins(16, 10, 16, 12)
+        self.job_title = QLabel()
+        self.job_title.setTextFormat(Qt.RichText)
+        self.job_text = QLabel()
+        self.job_text.setWordWrap(True)
+        self.job_text.setObjectName("muted")
+        self.job_bar = QProgressBar()
+        self.job_bar.setTextVisible(False)
+        self.job_bar.setFixedHeight(8)
+        jl.addWidget(self.job_title)
+        jl.addWidget(self.job_text)
+        jl.addWidget(self.job_bar)
+        self.job_card.hide()
+        self._job_t0 = 0.0
+        self.job_hide = QTimer(self)
+        self.job_hide.setSingleShot(True)
+        self.job_hide.timeout.connect(self.job_card.hide)
+        jrow = QHBoxLayout()
+        jrow.addStretch(1)
+        jrow.addWidget(self.job_card)
+        jrow.addStretch(1)
+        cl.addLayout(jrow)
         ex = QHBoxLayout()
         self.expr_btns = {}
         for key, label, k in EXPRESSIONS:
@@ -623,7 +651,34 @@ class VtuberPage(QWidget):
             s.setValue("vt_seed", self.vt_seed.value())
             self._status2d(f"Paso 1 de 2: dibujando tu personaje ({self.vt_count.value()} opción/es)…")
 
-    def _status2d(self, text: str, ok: bool | None = None):
+    def _job(self, what: str, text: str, ok: bool | None, pct: int | None):
+        """Actualiza la tarjeta de estado del centro."""
+        self.job_hide.stop()
+        if ok is None:
+            if not self.job_card.isVisible() or not self._job_t0:
+                self._job_t0 = time.time()
+            mins, secs = divmod(int(time.time() - self._job_t0), 60)
+            self.job_title.setText(f"<b style='color:#c9c2ff'>⏳ Creando {what}…</b> "
+                                   f"<span style='color:#8f88c2'>{mins}:{secs:02d}</span>")
+            self.job_bar.show()
+            if pct is None:
+                self.job_bar.setRange(0, 0)  # animación mientras no hay porcentaje
+            else:
+                self.job_bar.setRange(0, 100)
+                self.job_bar.setValue(pct)
+        else:
+            self._job_t0 = 0.0
+            self.job_bar.hide()
+            self.job_title.setText(f"<b style='color:#5ee6a8'>✓ {what[0].upper() + what[1:]} listo</b>" if ok else
+                                   f"<b style='color:#ff7a90'>✗ No se pudo crear {what}</b>")
+            if ok:
+                self.job_hide.start(10000)
+        self.job_text.setText(text)
+        self.job_card.show()
+
+    def _status2d(self, text: str, ok: bool | None = None, pct: int | None = None):
+        if text:
+            self._job("tu VTuber 2D", text, ok, pct)
         color = "#5ee6a8" if ok else "#ff7a90" if ok is False else "#c9c2ff"
         self.status2d.setText(f"<span style='color:{color}'>{text}</span>")
         busy = ok is None and bool(text)
@@ -721,7 +776,9 @@ class VtuberPage(QWidget):
             self.pending_3d.add(job["id"])
             self._status3d("En cola…")
 
-    def _status3d(self, text: str, ok: bool | None = None):
+    def _status3d(self, text: str, ok: bool | None = None, pct: int | None = None):
+        if text:
+            self._job("tu avatar 3D", text, ok, pct)
         color = "#5ee6a8" if ok else "#ff7a90" if ok is False else "#c9c2ff"
         self.status3d.setText(f"<span style='color:{color}'>{text}</span>")
         busy = ok is None and bool(text)
@@ -756,11 +813,11 @@ class VtuberPage(QWidget):
                 pct = int(j["progress"] * 100)
                 msg = j.get("message") or ""
                 if jid in self.pending_3d:
-                    self._status3d(f"{pct}% · {msg}")
+                    self._status3d(f"{pct}% · {msg}", pct=pct)
                 elif jid in self.pending_chars:
-                    self._status2d(f"Paso 1 de 2: dibujando… {pct}% · {msg}")
+                    self._status2d(f"Paso 1 de 2: dibujando… {pct}% · {msg}", pct=pct // 2)
                 else:
-                    self._status2d(f"Paso 2 de 2: separando en capas… {pct}% · {msg}")
+                    self._status2d(f"Paso 2 de 2: separando en capas… {pct}% · {msg}", pct=50 + pct // 2)
             if j["status"] not in ("done", "error") or prev.get(jid, {}).get("status") == j["status"]:
                 continue
             err = (j.get("message") or j.get("error") or "Error").strip().splitlines()[0]
