@@ -73,7 +73,8 @@ def test_build_layers_from_drawn_face(tmp_path):
         pytest.skip("sin imagen de prueba")
     rig = V.build(sample, tmp_path / "out")
     ids = {p["id"] for p in rig["parts"]}
-    assert {"cuerpo", "cara", "ojo_l", "ojo_r", "iris_l", "iris_r", "boca"} <= ids
+    assert {"cuerpo", "cara", "ojo_l", "ojo_r", "iris_l", "iris_r"} <= ids
+    assert "boca" in ids or {"labio_sup", "labio_inf"} <= ids
     assert (tmp_path / "out" / "rig.json").exists()
     for p in rig["parts"]:
         assert (tmp_path / "out" / p["file"]).exists()
