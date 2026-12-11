@@ -186,6 +186,11 @@ class DownloadManager:
             t.done = sum(self._existing(f) for f in comp.files)
             for f in comp.files:
                 self._download(t, client, f, headers)
+        # Nunca marcar como instalado algo a medias (un .part que no llegó a su tamaño).
+        short = [f["path"] for f in comp.files
+                 if not Path(f["dest"]).exists() or (f["size"] and Path(f["dest"]).stat().st_size != f["size"])]
+        if short:
+            raise RuntimeError("Descarga incompleta: " + ", ".join(short) + ". Pulsa «Reintentar»: sigue donde quedó.")
         if comp.kind == "hf":
             comps.write_hf_marker(comp)
         elif comp.kind == "blender":
@@ -250,6 +255,10 @@ class DownloadManager:
                 t.message = f"Reintentando {f['path']} ({attempt + 1}/3)…"
                 time.sleep(2 * (attempt + 1))
         if part.exists():
+            got = part.stat().st_size
+            if f["size"] and got != f["size"]:
+                raise RuntimeError(f"Descarga incompleta de {f['path']} ({got} de {f['size']} bytes). "
+                                   "Pulsa «Reintentar»: sigue donde quedó.")
             part.replace(dest)
 
     # ------------------------------------------------- entorno de IA

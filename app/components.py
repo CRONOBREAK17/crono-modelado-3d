@@ -75,7 +75,13 @@ class Component:
     def installed(self) -> bool:
         if self.kind == "hf":
             marker = self.hf_dir() / f".crono3d_{self.id}.json"
-            return path_ok(marker)
+            if not path_ok(marker):
+                return False
+            try:  # el marcador lista los archivos: si falta alguno (quedó en .part), no está instalado
+                files = json.loads(marker.read_text(encoding="utf-8")).get("files") or []
+            except (OSError, ValueError):
+                return True
+            return all(path_ok(self.hf_dir() / f) for f in files)
         if self.kind == "url":
             return path_ok(MODELS_DIR / self.dest)
         if self.kind == "blender":
