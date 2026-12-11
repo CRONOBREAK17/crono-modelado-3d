@@ -111,7 +111,7 @@ CATALOG: list[Component] = [
         description="Pinta la malla con texturas a partir de la imagen (con descarga a RAM).",
         repo="tencent/Hunyuan3D-2",
         include=["hunyuan3d-paint-v2-0-turbo/*", "hunyuan3d-delight-v2-0/*"],
-        exclude=["*/unet/diffusion_pytorch_model.safetensors", "*.md", "*.gitattributes"],
+        exclude=["hunyuan3d-paint-v2-0-turbo/unet/diffusion_pytorch_model.safetensors", "*.md", "*.gitattributes"],
         estimate_bytes=int(14.6e9), needed_for="Textura",
     ),
     Component(
