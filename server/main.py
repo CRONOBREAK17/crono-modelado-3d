@@ -120,12 +120,113 @@ def get_job(job_id: str):
     return job.to_dict()
 
 
+@app.get("/jobs/{job_id}/thumb")
+def job_thumb(job_id: str):
+    """Miniatura del trabajo (modelo dibujado o su imagen) para las tarjetas del historial."""
+    from .pipelines.thumbnail import thumbnail
+
+    job = manager.get(job_id)
+    if not job:
+        raise HTTPException(404, "No existe")
+    out = thumbnail(job.dir, job.outputs, config.JOBS_DIR) if job.status == "done" else None
+    if out is None:
+        from .pipelines.thumbnail import source_for
+
+        src = source_for(job.dir, {}, config.JOBS_DIR)   # en cola o fallido: la imagen de entrada si hay
+        if src is None:
+            raise HTTPException(404, "Sin miniatura")
+        return FileResponse(src[1], headers={"Cache-Control": "no-store"})
+    return FileResponse(out, headers={"Cache-Control": "no-store"})
+
+
 @app.get("/files/{rel_path:path}")
 def get_file(rel_path: str):
     path = (config.JOBS_DIR / rel_path).resolve()
     if config.JOBS_DIR.resolve() not in path.parents or not path.is_file():
         raise HTTPException(404, "No existe")
     return FileResponse(path)
+
+
+# ----------------------------------------------------------- VTuber en vivo
+from fastapi import WebSocket, WebSocketDisconnect  # noqa: E402
+
+
+@app.get("/vtuber/devices")
+def vtuber_devices():
+    from . import tracking
+
+    try:
+        cams = tracking.list_cameras()
+    except Exception as exc:  # noqa: BLE001
+        cams, err = [], str(exc)
+    else:
+        err = ""
+    return {"cameras": cams, "mics": tracking.list_mics(), "error": err}
+
+
+@app.post("/vtuber/track")
+def vtuber_track(config_json: str = Form("{}")):
+    """{"camera": 0 | -1 (sin cámara), "mic": true, "mic_device": índice, "fps": 30, "width": 640}"""
+    from . import tracking
+
+    try:
+        c = json.loads(config_json or "{}")
+    except json.JSONDecodeError as exc:
+        raise HTTPException(400, f"No es JSON: {exc}") from exc
+    cam = c.get("camera", 0)
+    return tracking.TRACKER.start(camera=None if cam is None else int(cam), mic=bool(c.get("mic", True)),
+                                  mic_device=c.get("mic_device"), width=int(c.get("width") or 640),
+                                  fps=int(c.get("fps") or 30))
+
+
+@app.post("/vtuber/stop")
+def vtuber_stop():
+    from . import tracking
+
+    return tracking.TRACKER.stop()
+
+
+@app.get("/vtuber/check")
+def vtuber_check():
+    """Qué tiene y qué le falta a este servidor para cada forma de crear un VTuber."""
+    from .pipelines import vtuber_requirements
+
+    return vtuber_requirements()
+
+
+@app.post("/vtuber/calibrate")
+def vtuber_calibrate():
+    from . import tracking
+
+    return tracking.TRACKER.calibrate()
+
+
+@app.get("/vtuber/status")
+def vtuber_status():
+    from . import tracking
+
+    seq, state = tracking.TRACKER.snapshot()
+    return {**tracking.TRACKER.status, "state": state}
+
+
+@app.websocket("/vtuber/ws")
+async def vtuber_ws(ws: WebSocket):
+    """Manda el último estado del seguimiento ~30 veces por segundo a cada visor conectado."""
+    import asyncio
+
+    from . import tracking
+
+    await ws.accept()
+    last = -1
+    try:
+        while True:
+            seq, state = tracking.TRACKER.snapshot()
+            if seq != last and tracking.TRACKER.status.get("running"):
+                await ws.send_text(json.dumps(state))
+                last = seq
+            await asyncio.sleep(1 / 60)
+    except (WebSocketDisconnect, RuntimeError):
+        pass
 
 
 from fastapi.staticfiles import StaticFiles  # noqa: E402

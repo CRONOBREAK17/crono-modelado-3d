@@ -213,6 +213,38 @@ CATALOG: list[Component] = [
         dest="mocap/pose_landmarker_heavy.task", estimate_bytes=30_664_242, needed_for="Animación desde video",
     ),
     Component(
+        id="vt_face", kind="url", name="VTuber — puntos de la cara (MediaPipe)",
+        description="Encuentra ojos, iris, cejas y boca para separar el personaje en capas, y sigue tu cara con "
+                    "la cámara en vivo: giro, parpadeo, mirada, boca y sonrisa (Apache 2.0). CPU.",
+        url="https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/"
+            "latest/face_landmarker.task",
+        dest="vtuber/face_landmarker.task", estimate_bytes=3_758_596, needed_for="VTuber 2D y en vivo",
+    ),
+    Component(
+        id="lama", kind="url", name="VTuber — relleno con IA (LaMa)",
+        description="Dibuja lo que queda tapado detrás de ojos, boca, flequillo y cabeza, para que al moverse no "
+                    "aparezcan huecos (Apache 2.0). CPU o GPU. Sin él se usa un relleno básico.",
+        url="https://huggingface.co/Carve/LaMa-ONNX/resolve/main/lama_fp32.onnx",
+        dest="inpaint/lama_fp32.onnx", estimate_bytes=208_044_816, needed_for="VTuber 2D",
+    ),
+    Component(
+        id="isnet_anime", kind="url", name="VTuber — quitar fondo anime (ISNet)",
+        description="Recorta personajes anime e ilustraciones mejor que U²-Net (pelo fino, orejas, accesorios). "
+                    "CPU o GPU.",
+        url="https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet-anime.onnx",
+        dest="rembg/isnet-anime.onnx", estimate_bytes=176_069_933, needed_for="VTuber 2D",
+        recommended=False,
+    ),
+    Component(
+        id="animagine", kind="hf", name="VTuber — Animagine XL 4.0 (personajes anime)",
+        description="Dibuja personajes anime de mucha calidad para tu VTuber (fp16, ~8 GB de VRAM, 28 pasos). "
+                    "Solo GPU; sin él se usa SDXL-Turbo. Licencia CreativeML OpenRAIL++-M.",
+        repo="cagliostrolab/animagine-xl-4.0",
+        include=["model_index.json", "scheduler/*", "text_encoder/*", "text_encoder_2/*", "tokenizer/*",
+                 "tokenizer_2/*", "unet/*", "vae/*"],
+        estimate_bytes=int(6.94e9), needed_for="Crear personaje VTuber (GPU)", recommended=False,
+    ),
+    Component(
         id="blender", kind="blender", name="Blender 4.2 LTS (portable)",
         description="Se usa sin ventana para exportar FBX, retopología a quads y rig.",
         estimate_bytes=int(0.42 * GB), needed_for="FBX, Remesh quads, Rig",

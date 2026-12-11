@@ -502,6 +502,58 @@ function tickExpressions(dt) {
     }
   }
 }
+// ---------------------------------------------------------------- VTuber en vivo (cámara y micrófono)
+// El servidor manda giro de cabeza, ojos, boca y sonrisa por /vtuber/ws; se mueven los huesos del
+// cuello y la cabeza del VRM (humanoide) y sus expresiones (A, Blink_L/R, Joy, Look…).
+const live = { on: false, ws: null, st: {}, last: 0, head: null, neck: null, chest: null, rest: new Map() };
+function setupLive(gltf) {
+  live.head = live.neck = live.chest = null; live.rest.clear();
+  const hb = gltf.parser.json.extensions?.VRM?.humanoid?.humanBones || [];
+  const want = { head: 'head', neck: 'neck', upperChest: 'chest', chest: 'chest' };
+  for (const b of hb) {
+    if (!(b.bone in want) || live[want[b.bone]]) continue;
+    gltf.parser.getDependency('node', b.node).then(o => {
+      live[want[b.bone]] = o; live.rest.set(o, o.quaternion.clone());
+    });
+  }
+}
+function liveConnect() {
+  try { live.ws && live.ws.close(); } catch (e) {}
+  live.ws = new WebSocket('ws://' + location.host + '/vtuber/ws');
+  live.ws.onmessage = ev => { live.st = JSON.parse(ev.data); live.last = performance.now(); };
+  live.ws.onclose = () => { if (live.on) setTimeout(liveConnect, 1500); };
+}
+window.setLive = on => {
+  live.on = !!on;
+  if (live.on) liveConnect(); else { try { live.ws && live.ws.close(); } catch (e) {} live.st = {}; }
+  for (const [o, q] of live.rest) o.quaternion.copy(q);
+};
+const _e = new THREE.Euler(), _q = new THREE.Quaternion();
+function tickLive() {
+  if (!live.on || performance.now() - live.last > 800) return;
+  const s = live.st;
+  if (s.face) {
+    // Reparto del giro: 60 % cabeza, 30 % cuello, 10 % pecho.
+    const yaw = (s.yaw || 0) * 0.6, pitch = (s.pitch || 0) * 0.45, roll = -(s.roll || 0);
+    for (const [o, k] of [[live.head, 0.6], [live.neck, 0.3], [live.chest, 0.1]]) {
+      if (!o) continue;
+      _e.set(pitch * k, yaw * k, roll * k, 'YXZ');
+      o.quaternion.copy(live.rest.get(o)).multiply(_q.setFromEuler(_e));
+    }
+  }
+  const has = n => n in exprTarget;
+  const set = (n, v) => { if (has(n)) { exprTarget[n] = Math.max(0, Math.min(1, v)); } };
+  if (s.face) {
+    if (has('Blink_L') && has('Blink_R')) { set('Blink_L', 1 - (s.eyeL ?? 1)); set('Blink_R', 1 - (s.eyeR ?? 1)); }
+    else set('Blink', 1 - Math.max(s.eyeL ?? 1, s.eyeR ?? 1));
+    set('Joy', (s.smile || 0) * 0.9);
+    set('LookLeft', -(s.gazeX || 0)); set('LookRight', s.gazeX || 0);
+    set('LookUp', -(s.gazeY || 0)); set('LookDown', s.gazeY || 0);
+  }
+  const mouth = s.face && s.mouth > 0.08 ? s.mouth : (s.voice || 0);
+  set('A', mouth); set('O', mouth * 0.25 * (1 - (s.smile || 0)));
+  blinkOn = !s.face;   // con cámara parpadeas tú
+}
 window.setExpression = n => { for (const k in exprTarget) exprTarget[k] = k === n ? 1 : 0; exprActive = n || null; };
 window.getExpressions = () => Object.keys(exprTarget);
 
@@ -969,6 +1021,7 @@ window.loadModel = function (url) {
     if (current) { detachGizmo(); restoreMaterials(current); scene.remove(current); disposeModel(current); }
     setupAnimations(gltf);
     setupExpressions(gltf.scene);
+    setupLive(gltf);
     shrinkTextures(gltf.scene);
     if (skeleton) { scene.remove(skeleton); skeleton = null; }
     originalMaps.clear();
@@ -1015,7 +1068,7 @@ toggle('bRot', v => { controls.autoRotate = v; });
 document.getElementById('bReset').onclick = () => current && frame(current);
 
 resize();
-renderer.setAnimationLoop(() => { tickParticles(); if (mixer) mixer.update(frameDt); tickExpressions(frameDt); tickEnv(frameDt); controls.update(); renderer.render(scene, camera); });
+renderer.setAnimationLoop(() => { tickParticles(); if (mixer) mixer.update(frameDt); tickLive(); tickExpressions(frameDt); tickEnv(frameDt); controls.update(); renderer.render(scene, camera); });
 
 const q = new URLSearchParams(location.search).get('model');
 if (q) window.loadModel(q);

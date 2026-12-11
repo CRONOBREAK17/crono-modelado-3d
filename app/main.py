@@ -17,10 +17,10 @@ import httpx
 from PySide6.QtCore import QSettings, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QIcon, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QGridLayout, QGroupBox, QHBoxLayout,
+    QAbstractSpinBox, QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QGridLayout, QGroupBox, QHBoxLayout,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
     QProgressBar, QProgressDialog, QPushButton, QSizePolicy, QSpinBox, QSplitter, QStackedWidget, QStatusBar,
-    QScrollArea, QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget,
+    QScrollArea, QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget, QWidgetAction, QMenu, QButtonGroup,
 )
 
 from app.paths import CPU_MARKER, CPU_PY, DATA_DIR, FROZEN, GPU_MARKER, ROOT, VENV_PY, asset  # noqa: E402  (fija CRONO3D_ROOT)
@@ -47,6 +47,10 @@ KIND_LABEL = {
     "parts": "Partes",
     "rig": "Rig",
     "vtuber": "Avatar VTuber",
+    "vtuber2d": "VTuber 2D",
+    "vtuber_character": "Personaje VTuber",
+    "vtuber3d": "Avatar VTuber 3D",
+    "vtuber_psd": "PSD del VTuber",
     "export": "Exportar",
     "print3d": "Impresión 3D",
     "uv": "Smart UV",
@@ -55,6 +59,14 @@ KIND_LABEL = {
     "mocap": "Movimiento de video",
 }
 STATUS_KEY = {"queued": "muted", "running": "warn", "done": "ok", "error": "err"}
+# Pasos del estudio: cada uno agrupa herramientas (índices de self.tabs). Así el flujo se lee en orden.
+STEPS = [
+    ("crear", "✨", "Crear", [(0, "🖼  Imagen"), (1, "✍  Texto")]),
+    ("mejorar", "💎", "Mejorar", [(2, "🎨  Textura"), (3, "🔷  Malla"), (4, "🎮  Juego")]),
+    ("animar", "🦴", "Animar", [(5, "🦴  Esqueleto y animación")]),
+    ("salida", "🚀", "Exportar", [(6, "📦  Exportar"), (7, "🖨  Imprimir 3D")]),
+]
+GALLERY_FILTERS = [("all", "Todo"), ("3d", "3D"), ("vtuber", "VTuber"), ("active", "En curso")]
 # Cabecera de cada pestaña: (etiqueta pequeña, título, descripción).
 TAB_INFO = {
     "image": ("IMAGEN A 3D", "De una imagen a un modelo", "Sube una foto o dibujo y la IA crea la malla con textura."),
@@ -309,12 +321,14 @@ class MainWindow(QMainWindow):
 
     def _start_local_server(self):
         DATA_DIR.mkdir(parents=True, exist_ok=True)
-        if not FROZEN:
-            cmd = [sys.executable, "-m", "server.main"]
-        elif VENV_PY.exists() and GPU_MARKER.exists():
+        # El servidor corre con el entorno que tiene el motor de IA, también al abrir la app con
+        # «Iniciar CRONO 3D.bat» (.venv sin torch): si no, todo saldría como «falta» aunque esté descargado.
+        if VENV_PY.exists() and GPU_MARKER.exists():
             cmd = [str(VENV_PY), "-m", "server.main"]  # motor de IA instalado
         elif CPU_PY.exists() and CPU_MARKER.exists():
             cmd = [str(CPU_PY), "-m", "server.main"]  # motor de IA en CPU (sin NVIDIA)
+        elif not FROZEN:
+            cmd = [sys.executable, "-m", "server.main"]
         else:
             cmd = None
         if cmd:
@@ -395,21 +409,26 @@ class MainWindow(QMainWindow):
         brand.setObjectName("brand")
         tb.addWidget(brand)
         self.btn_studio = QToolButton()
-        self.btn_studio.setText("Estudio")
+        self.btn_studio.setText("🧊  Estudio 3D")
         self.btn_studio.setCheckable(True)
         self.btn_studio.clicked.connect(lambda: self.show_page("studio"))
         self.btn_req = QToolButton()
-        self.btn_req.setText("Requisitos")
+        self.btn_req.setText("🧰  Requisitos")
         self.btn_req.setCheckable(True)
         self.btn_req.clicked.connect(lambda: self.show_page("req"))
+        self.btn_vtuber = QToolButton()
+        self.btn_vtuber.setText("🎭  VTuber")
+        self.btn_vtuber.setCheckable(True)
+        self.btn_vtuber.clicked.connect(lambda: self.show_page("vtuber"))
         tb.addWidget(self.btn_studio)
+        tb.addWidget(self.btn_vtuber)
         tb.addWidget(self.btn_req)
         tb.addSeparator()
-        self.act_open = QAction("Abrir modelo…", self)
+        self.act_open = QAction("📂  Abrir modelo…", self)
         self.act_open.triggered.connect(self.open_local_model)
         tb.addAction(self.act_open)
         self.act_open_widget = tb.widgetForAction(self.act_open)
-        self.act_claude = QAction("Conectar con Claude", self)
+        self.act_claude = QAction("✳  Conectar con Claude", self)
         self.act_claude.triggered.connect(self.show_claude_connect)
         tb.addAction(self.act_claude)
         self.act_claude_widget = tb.widgetForAction(self.act_claude)
@@ -422,18 +441,32 @@ class MainWindow(QMainWindow):
         self.backend_label = QLabel("Conectando…")
         self.backend_label.setObjectName("chip")
         tb.addWidget(self.backend_label)
-        tb.addSeparator()
+        # Ajustes poco usados (servidor y tema) en un menú, para que la barra respire.
         self.url_edit = QLineEdit(self.server_url)
-        self.url_edit.setFixedWidth(165)
+        self.url_edit.setFixedWidth(220)
         self.url_edit.editingFinished.connect(self._change_server)
-        tb.addWidget(self.url_edit)
         self.theme_combo = QComboBox()
         for key, th in THEMES.items():
             self.theme_combo.addItem(th["label"], key)
         self.theme_combo.setCurrentIndex(max(0, self.theme_combo.findData(self.theme_name)))
         self.theme_combo.currentIndexChanged.connect(
             lambda: self.apply_theme(self.theme_combo.currentData()))
-        tb.addWidget(self.theme_combo)
+        menu = QMenu(self)
+        box = QWidget()
+        bl = QFormLayout(box)
+        bl.setContentsMargins(12, 10, 12, 10)
+        bl.addRow("Servidor", self.url_edit)
+        bl.addRow("Tema", self.theme_combo)
+        wa = QWidgetAction(menu)
+        wa.setDefaultWidget(box)
+        menu.addAction(wa)
+        self.btn_settings = QToolButton()
+        self.btn_settings.setText("⚙")
+        self.btn_settings.setToolTip("Ajustes: servidor y tema")
+        self.btn_settings.setPopupMode(QToolButton.InstantPopup)
+        self.btn_settings.setMenu(menu)
+        self.btn_settings.setObjectName("iconBtn")
+        tb.addWidget(self.btn_settings)
         self.btn_dl = QToolButton()
         self.btn_dl.setObjectName("downloads")
         self.btn_dl.setText(DL_ICON)
@@ -442,9 +475,10 @@ class MainWindow(QMainWindow):
         tb.addWidget(self.btn_dl)
 
     def show_page(self, name: str):
-        self.stack.setCurrentWidget(self.req_page if name == "req" else self.studio)
+        self.stack.setCurrentWidget({"req": self.req_page, "vtuber": self.vt_page}.get(name, self.studio))
         self.btn_req.setChecked(name == "req")
-        self.btn_studio.setChecked(name != "req")
+        self.btn_vtuber.setChecked(name == "vtuber")
+        self.btn_studio.setChecked(name not in ("req", "vtuber"))
 
     def _on_viewer_crashed(self, code: int):
         self.statusBar().showMessage("El visor 3D se cerró (controlador de vídeo); la app sigue bien.", 10000)
@@ -521,8 +555,8 @@ class MainWindow(QMainWindow):
 
         # Izquierda: herramientas
         self.tabs = QTabWidget()
-        self.tabs.setMinimumWidth(420)
-        self.tabs.tabBar().setUsesScrollButtons(True)
+        self.tabs.setMinimumWidth(290)
+        self.tabs.tabBar().hide()   # se navega con los pasos de arriba
         self.tabs.addTab(self._page(self._tab_image(), *TAB_INFO["image"]), "Imagen")
         self.tabs.addTab(self._page(self._tab_text(), *TAB_INFO["text"]), "Texto")
         self.tabs.addTab(self._page(self._tab_texture(), *TAB_INFO["texture"]), "Textura")
@@ -550,9 +584,12 @@ class MainWindow(QMainWindow):
         cl.setContentsMargins(4, 10, 4, 4)
         cl.setSpacing(6)
         self.current_label = QLabel("Modelo actual: ninguno")
-        self.current_label.setObjectName("muted")
-        self.current_label.setStyleSheet("padding:2px 6px;")
-        cl.addWidget(self.current_label)
+        self.current_label.setObjectName("chip")
+        self._center_bar = QHBoxLayout()
+        self._center_bar.setSpacing(6)
+        self._center_bar.addWidget(self.current_label, 0, Qt.AlignLeft)
+        self._center_bar.addStretch(1)
+        cl.addLayout(self._center_bar)
         cl.addWidget(self.view, 1)
 
         # Derecha: historial
@@ -561,57 +598,228 @@ class MainWindow(QMainWindow):
         rl = QVBoxLayout(right)
         rl.setContentsMargins(14, 14, 14, 14)
         rl.setSpacing(10)
-        kick = QLabel("ACTIVIDAD")
+        kick = QLabel("MIS CREACIONES")
         kick.setObjectName("kicker")
         rl.addWidget(kick)
-        head = QLabel("Historial de trabajos")
+        hrow = QHBoxLayout()
+        head = QLabel("Recientes")
         head.setObjectName("paneTitle")
-        rl.addWidget(head)
-        self.job_list = QListWidget()
+        hrow.addWidget(head)
+        hrow.addStretch(1)
+        self.gallery_count = QLabel("")
+        self.gallery_count.setObjectName("chip")
+        hrow.addWidget(self.gallery_count)
+        rl.addLayout(hrow)
+        frow = QHBoxLayout()
+        frow.setSpacing(4)
+        self.gallery_filter = "all"
+        self.filter_group = QButtonGroup(self)
+        for key, label in GALLERY_FILTERS:
+            b = QPushButton(label)
+            b.setObjectName("chip")
+            b.setCheckable(True)
+            b.setChecked(key == "all")
+            b.clicked.connect(lambda _=False, k=key: self._set_gallery_filter(k))
+            self.filter_group.addButton(b)
+            frow.addWidget(b)
+        frow.addStretch(1)
+        rl.addLayout(frow)
+        from app.job_cards import ThumbCache, make_gallery
+
+        self.thumbs = ThumbCache(lambda: self.server_url, self)
+        self.job_list = make_gallery(self.thumbs, lambda: palette(self.theme_name), KIND_LABEL)
         self.job_list.setSelectionMode(QListWidget.ExtendedSelection)  # Ctrl/Shift para comparar
         self.job_list.currentItemChanged.connect(self._on_job_selected)
+        self.job_list.itemDoubleClicked.connect(lambda _it: self._use_selected())
         rl.addWidget(self.job_list, 1)
+        self.gallery_empty = QLabel("Aún no hay creaciones aquí.\nEmpieza en «Crear» a la izquierda: sube una imagen "
+                                    "o describe lo que imaginas.")
+        self.gallery_empty.setObjectName("muted")
+        self.gallery_empty.setAlignment(Qt.AlignCenter)
+        self.gallery_empty.setWordWrap(True)
+        self.gallery_empty.hide()
+        rl.addWidget(self.gallery_empty, 1)
+        # Detalle de la creación elegida
+        card = QFrame()
+        card.setObjectName("subPanel")
+        dl = QVBoxLayout(card)
+        dl.setContentsMargins(12, 10, 12, 12)
+        dl.setSpacing(6)
+        self.detail_title = QLabel("Elige una creación")
+        self.detail_title.setObjectName("detailTitle")
+        dl.addWidget(self.detail_title)
         self.progress = QProgressBar()
-        rl.addWidget(self.progress)
+        self.progress.setTextVisible(False)
+        self.progress.setFixedHeight(6)
+        dl.addWidget(self.progress)
         self.detail = QPlainTextEdit()
         self.detail.setReadOnly(True)
-        self.detail.setMaximumHeight(200)
-        rl.addWidget(self.detail)
+        self.detail.setObjectName("detail")
+        self.detail.setFixedHeight(86)
+        dl.addWidget(self.detail)
         btns = QHBoxLayout()
-        self.btn_use = QPushButton("Usar como actual")
+        btns.setSpacing(6)
+        self.btn_use = QPushButton("✓ Usar")
+        self.btn_use.setObjectName("primarySmall")
         self.btn_use.clicked.connect(self._use_selected)
-        self.btn_folder = QPushButton("Abrir carpeta")
+        self.btn_folder = QPushButton("📁")
+        self.btn_folder.setToolTip("Abrir carpeta")
+        self.btn_folder.setFixedWidth(38)
         self.btn_folder.clicked.connect(self._open_job_folder)
-        self.btn_compare = QPushButton("Comparar")
+        self.btn_compare = QPushButton("⇆ Comparar")
+        self.btn_compare.setStyleSheet("padding:8px 6px;")
         self.btn_compare.clicked.connect(self._toggle_compare)
-        btns.addWidget(self.btn_use)
+        btns.addWidget(self.btn_use, 1)
+        btns.addWidget(self.btn_compare, 1)
         btns.addWidget(self.btn_folder)
-        rl.addLayout(btns)
-        rl.addWidget(self.btn_compare)
+        dl.addLayout(btns)
+        rl.addWidget(card)
         self._comparing = False
         self._current_url = ""
-        right.setMinimumWidth(300)
+        right.setMinimumWidth(250)
 
         left = QWidget()
         left.setObjectName("pane")
         ll = QVBoxLayout(left)
-        ll.setContentsMargins(10, 12, 10, 10)
-        ll.addWidget(self.tabs)
+        ll.setContentsMargins(12, 14, 12, 10)
+        ll.setSpacing(8)
+        ll.addWidget(self._build_steps())
+        ll.addWidget(self.tabs, 1)
         for pane in (left, right):
             pane.setAttribute(Qt.WA_StyledBackground, True)
         outer = QWidget()
         ol = QHBoxLayout(outer)
-        ol.setContentsMargins(10, 10, 10, 6)
+        ol.setContentsMargins(8, 8, 8, 4)
         split.addWidget(left)
         split.addWidget(center)
         split.addWidget(right)
-        split.setStretchFactor(1, 1)
-        split.setSizes([430, 760, 330])
+        from app.layout import SplitFitter, pane_toggle
+
+        # Columnas proporcionales a la ventana; el visor se queda con todo lo que sobra.
+        self.split_fit = SplitFitter(split)
+        self._center_bar.insertWidget(0, pane_toggle(self.split_fit, 0, "◀ Herramientas", "▶ Herramientas",
+                                                     "Plegar o mostrar las herramientas"))
+        self._center_bar.addWidget(pane_toggle(self.split_fit, 2, "Creaciones ▶", "◀ Creaciones",
+                                               "Plegar o mostrar tus creaciones"))
         ol.addWidget(split)
         self.studio = outer
         self.stack.addWidget(outer)
         self.stack.addWidget(self.req_page)
+        from app.vtuber_page import VtuberPage
+
+        self.vt_page = VtuberPage(self)
+        self.stack.addWidget(self.vt_page)
         self.setCentralWidget(self.stack)
+
+    def _build_steps(self) -> QWidget:
+        """Pasos (Crear → Mejorar → Animar → Exportar) y, debajo, las herramientas del paso elegido."""
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        self.step_btns: dict[str, QPushButton] = {}
+        self.step_group = QButtonGroup(self)
+        for n, (key, icon, label, _tools) in enumerate(STEPS, 1):
+            b = QPushButton(f"{icon}\n{label}")
+            b.setToolTip(f"Paso {n}: {label}")
+            b.setObjectName("step")
+            b.setCheckable(True)
+            b.clicked.connect(lambda _=False, k=key: self.show_step(k))
+            self.step_group.addButton(b)
+            self.step_btns[key] = b
+            row.addWidget(b)
+        lay.addLayout(row)
+        self.tool_row = QHBoxLayout()
+        self.tool_row.setSpacing(6)
+        self.tool_btns: dict[int, QPushButton] = {}
+        self.tool_group = QButtonGroup(self)
+        for key, _icon, _label, tools in STEPS:
+            for idx, text in tools:
+                b = QPushButton(text)
+                b.setObjectName("chip")
+                b.setCheckable(True)
+                b.clicked.connect(lambda _=False, i=idx: self.tabs.setCurrentIndex(i))
+                b.setProperty("step", key)
+                self.tool_group.addButton(b)
+                self.tool_btns[idx] = b
+                self.tool_row.addWidget(b)
+        self.tool_row.addStretch(1)
+        lay.addLayout(self.tool_row)
+        self.tabs.currentChanged.connect(self._sync_steps)
+        QTimer.singleShot(0, lambda: self._sync_steps(self.tabs.currentIndex()))
+        return w
+
+    def show_step(self, key: str):
+        first = next(t[0][0] for k, _i, _l, t in STEPS if k == key)
+        cur = self.tabs.currentIndex()
+        if not any(i == cur for k, _i, _l, t in STEPS if k == key for i, _ in t):
+            self.tabs.setCurrentIndex(first)
+        self._sync_steps(self.tabs.currentIndex())
+
+    def _sync_steps(self, idx: int):
+        step = next((k for k, _i, _l, t in STEPS if any(i == idx for i, _ in t)), "crear")
+        self.step_btns[step].setChecked(True)
+        for i, b in self.tool_btns.items():
+            b.setVisible(b.property("step") == step)
+            b.setChecked(i == idx)
+
+    def _set_gallery_filter(self, key: str):
+        self.gallery_filter = key
+        self._fill_gallery()
+
+    def _gallery_jobs(self) -> list[dict]:
+        from app.job_cards import FAMILY
+
+        f = getattr(self, "gallery_filter", "all")
+        out = []
+        for j in self.jobs.values():
+            if f == "active" and j["status"] not in ("queued", "running"):
+                continue
+            if f in ("3d", "vtuber") and FAMILY.get(j["kind"], "3d" if "mesh" in (j.get("outputs") or {}) else "tool") != f:
+                continue
+            out.append(j)
+        return out
+
+    def _fill_gallery(self, follow: str | None = None, selected: str | None = None, multi: set | None = None):
+        """Rellena la galería sin perder el desplazamiento ni la selección."""
+        from app.job_cards import ROLE_JOB
+
+        jobs = self._gallery_jobs()
+        lw = self.job_list
+        ids = [j["id"] for j in jobs]
+        same = [lw.item(i).data(Qt.UserRole) for i in range(lw.count())] == ids
+        if selected is None and lw.currentItem():
+            selected = lw.currentItem().data(Qt.UserRole)
+        multi = multi if multi is not None else {it.data(Qt.UserRole) for it in lw.selectedItems()}
+        lw.blockSignals(True)
+        if same:
+            for i, j in enumerate(jobs):
+                lw.item(i).setData(ROLE_JOB, j)
+        else:
+            scroll = lw.verticalScrollBar().value()
+            lw.clear()
+            for j in jobs:
+                it = QListWidgetItem()
+                it.setData(Qt.UserRole, j["id"])
+                it.setData(ROLE_JOB, j)
+                lw.addItem(it)
+            want = follow or selected
+            for i in range(lw.count()):
+                it = lw.item(i)
+                jid = it.data(Qt.UserRole)
+                if jid == want:
+                    lw.setCurrentItem(it)
+                if len(multi) > 1 and not follow and jid in multi:
+                    it.setSelected(True)
+            lw.verticalScrollBar().setValue(scroll)
+        lw.blockSignals(False)
+        lw.viewport().update()
+        n = len(self.jobs)
+        self.gallery_count.setText(f"{len(jobs)} de {n}" if len(jobs) != n else f"{n}")
+        lw.setVisible(bool(jobs))
+        self.gallery_empty.setVisible(not jobs)
 
     def _page(self, content: QWidget, kicker: str, title: str, sub: str) -> QScrollArea:
         """Pestaña con cabecera (etiqueta, título y descripción) y desplazamiento."""
@@ -627,7 +835,25 @@ class MainWindow(QMainWindow):
         d.setObjectName("paneSub")
         d.setWordWrap(True)
         for lb in (k, t, d):
+            lb.setWordWrap(True)
             lay.addWidget(lb)
+        # Que nada obligue a ensanchar el panel: los combos con textos largos se recortan y muestran
+        # el texto completo al abrirlos.
+        for cb in content.findChildren(QComboBox):
+            cb.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            cb.setMinimumContentsLength(8)
+            cb.view().setMinimumWidth(cb.view().sizeHintForColumn(0) + 30)
+        for sb in content.findChildren(QAbstractSpinBox):
+            sb.setMinimumWidth(70)
+        for fl in [content.layout(), *[w.layout() for w in content.findChildren(QWidget)]]:
+            if isinstance(fl, QFormLayout):   # en paneles estrechos el campo baja debajo de su etiqueta
+                fl.setRowWrapPolicy(QFormLayout.WrapLongRows)
+        for lb in content.findChildren(QLabel):
+            if not lb.wordWrap() and lb.minimumSizeHint().width() > 150:
+                lb.setWordWrap(True)
+        for btn in content.findChildren(QPushButton):   # botones con texto largo: se ajustan al panel
+            if btn.sizeHint().width() > 260:
+                btn.setMinimumWidth(120)
         lay.addSpacing(12)
         form = content.layout()
         if isinstance(form, QFormLayout):
@@ -654,6 +880,8 @@ class MainWindow(QMainWindow):
                 w = getattr(self, f"{key}_widget", None)
             else:
                 w = getattr(self, key, None)
+                if w is None:
+                    w = getattr(self.vt_page, key, None)
             if not isinstance(w, QWidget):
                 continue
             set_tip(w, title, what, when, tip)
@@ -1188,39 +1416,11 @@ class MainWindow(QMainWindow):
         mf.addRow(mb)
         f.addRow(mbox)
 
-        vbox = QGroupBox("Avatar VTuber (.vrm)")
-        vf = QFormLayout(vbox)
-        vnote = QLabel("Para un personaje de cuerpo entero, de frente y con los brazos un poco separados. Crea el "
-                       "esqueleto humanoide en pose T, la física del pelo, la boca que se abre y expresiones "
-                       "(A I U E O, parpadeo, mirar, alegre, enojado, triste, divertido y sorpresa). Se abre en "
-                       "VSeeFace, Warudo, VMagicMirror o VNyan.")
-        vnote.setWordWrap(True)
-        vnote.setObjectName("muted")
-        vf.addRow(vnote)
-        self.vt_title = QLineEdit(str(self.settings.value("vt_title", "Mi avatar")))
-        vf.addRow("Nombre", self.vt_title)
-        self.vt_author = QLineEdit(str(self.settings.value("vt_author", "")))
-        self.vt_author.setPlaceholderText("Tu nombre o el de tu estudio")
-        vf.addRow("Autor", self.vt_author)
-        self.vt_height = QDoubleSpinBox()
-        self.vt_height.setRange(0.5, 3.0)
-        self.vt_height.setSingleStep(0.05)
-        self.vt_height.setDecimals(2)
-        self.vt_height.setSuffix(" m")
-        self.vt_height.setValue(float(self.settings.value("vt_height", 1.6)))
-        vf.addRow("Altura", self.vt_height)
-        self.vt_hair = QSpinBox()
-        self.vt_hair.setRange(0, 16)
-        self.vt_hair.setSpecialValueText("Automático")
-        vf.addRow("Mechones con física", self.vt_hair)
-        self.vt_commercial = QCheckBox("Permitir uso comercial (lo que marque la licencia del VRM)")
-        self.vt_commercial.setChecked(str(self.settings.value("vt_commercial", "true")) == "true")
-        vf.addRow(self.vt_commercial)
-        vb = QPushButton("Crear avatar VTuber (.vrm)")
-        vb.setMinimumHeight(38)
-        vb.clicked.connect(self.run_vtuber)
-        vf.addRow(vb)
-        f.addRow(vbox)
+        vmove = QLabel("¿Buscas el avatar VTuber (.vrm)? Ahora tiene su propio apartado: botón «VTuber» "
+                       "arriba, con VTuber 2D, avatar 3D y en vivo con cámara y micrófono.")
+        vmove.setWordWrap(True)
+        vmove.setObjectName("muted")
+        f.addRow(vmove)
         return w
 
     def run_mocap(self):
@@ -1744,30 +1944,13 @@ class MainWindow(QMainWindow):
         prev = self.jobs
         self.jobs = {j["id"]: j for j in jobs}
 
-        self.job_list.blockSignals(True)
-        self.job_list.clear()
-        for j in jobs:
-            label = f"{KIND_LABEL.get(j['kind'], j['kind'])} · {time.strftime('%H:%M:%S', time.localtime(j['created']))}"
-            jp = j.get("params") or {}
-            if jp.get("batch_name"):
-                label += f" · {jp['batch_name']}"
-            if jp.get("variation"):
-                label += f" · var. {jp['variation']}"
-            if j["status"] == "running":
-                label += f" · {int(j['progress'] * 100)}%"
-            elif j["status"] != "done":
-                label += f" · {j['status']}"
-            it = QListWidgetItem(label)
-            it.setData(Qt.UserRole, j["id"])
-            it.setForeground(QColor(palette(self.theme_name)[STATUS_KEY.get(j["status"], "text")]))
-            self.job_list.addItem(it)
-            # El trabajo recién enviado gana; si no, se respeta lo que eligió el usuario.
-            want = follow if follow and follow not in prev else selected
-            if j["id"] == want:
-                self.job_list.setCurrentItem(it)
-            if len(multi) > 1 and want == selected and j["id"] in multi:
-                it.setSelected(True)
-        self.job_list.blockSignals(False)
+        # El trabajo recién enviado gana; si no, se respeta lo que eligió el usuario.
+        new = follow if follow and follow not in prev else None
+        if new and self.gallery_filter not in ("all", "active"):
+            self.gallery_filter = "all"
+            for b in self.filter_group.buttons():
+                b.setChecked(b.text() == "Todo")
+        self._fill_gallery(follow=new, selected=selected, multi=multi)
         self._show_detail()
 
         for jid, j in self.jobs.items():
@@ -1776,6 +1959,7 @@ class MainWindow(QMainWindow):
                 self._on_job_finished(j)
             elif j["status"] == "error" and old.get("status") != "error" and (old or jid == follow):
                 self._on_job_failed(j)
+        self.vt_page.on_jobs(self.jobs, prev)
         self._update_viewer_busy()
 
     def _on_job_failed(self, j: dict):
@@ -1807,6 +1991,8 @@ class MainWindow(QMainWindow):
             self.view.run_js(f"window.setBusy && window.setBusy({json.dumps(state)})")
 
     def _on_job_finished(self, job: dict):
+        if job.get("kind") == "import":
+            self.vt_page.check_vrm_import(job)
         if job["id"] in self.pending_downloads:
             info = self.pending_downloads.pop(job["id"])
             dest, ue_dest = info["dest"], info["ue_dest"]
@@ -1872,11 +2058,17 @@ class MainWindow(QMainWindow):
         it = self.job_list.currentItem()
         job = self.jobs.get(it.data(Qt.UserRole)) if it else None
         if not job:
-            self.detail.setPlainText("")
+            self.detail.setPlainText("Haz clic en una tarjeta para verla en el visor. Doble clic la usa como modelo "
+                                     "actual. Ctrl + clic en varias para compararlas.")
+            self.detail_title.setText("Elige una creación")
             self.progress.setValue(0)
             return
+        from app.job_cards import STATUS_TEXT, ago
+
+        self.detail_title.setText(f"{KIND_LABEL.get(job['kind'], job['kind'])} · {STATUS_TEXT.get(job['status'], job['status'])}"
+                                  f" · {ago(job['created'])}")
         self.progress.setValue(int(job["progress"] * 100))
-        lines = [f"Estado: {job['status']}", f"Mensaje: {job['message']}"]
+        lines = [job["message"] or ""]
         stats = job.get("params", {}).get("_stats", {}).get("mesh")
         if stats:
             lines.append(f"Malla: {stats['faces']:,} caras · {stats['vertices']:,} vértices")
@@ -1933,12 +2125,12 @@ class MainWindow(QMainWindow):
         bg = palette(self.theme_name)["viewer_bg"]
         frag = quote(json.dumps({"items": items[:4], "bg": bg}))
         self._comparing = True
-        self.btn_compare.setText("Salir de comparar")
+        self.btn_compare.setText("✕ Salir")
         self.view.setUrl(QUrl(f"{self.server_url}/viewer/compare.html#{frag}"))
 
     def _exit_compare(self):
         self._comparing = False
-        self.btn_compare.setText("Comparar")
+        self.btn_compare.setText("⇆ Comparar")
         url = f"{self.server_url}/viewer/"
         if self._current_url:
             url += "?model=" + quote(self._current_url, safe="")
@@ -1956,6 +2148,7 @@ class MainWindow(QMainWindow):
             return
         for t in active:
             self.dl.pause(t.comp.id) if t.comp.kind != "env" else self.dl.cancel(t.comp.id)
+        self.vt_page.shutdown()
         self.view.shutdown()
         self._stop_local_server()
         super().closeEvent(e)
@@ -2012,6 +2205,9 @@ def main():
         crash.mark_clean_exit()
         sys.exit(1)
     holder["w"] = w
+    from app.layout import fit_window
+
+    fit_window(w)
     w.show()
     sys.exit(app.exec())
 

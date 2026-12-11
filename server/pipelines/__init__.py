@@ -527,11 +527,7 @@ def vtuber(ctx, params: dict) -> None:
     from . import character_parts as CP
     from . import vtuber_prep as VT
 
-    if not CP.ready() or not (config.MODELS_DIR / CP.POSE_FILE).exists():
-        raise RuntimeError("Faltan «Partes de personaje — análisis de cuerpo» y «— esqueleto (DWPose)». "
-                           "Descárgalos en Requisitos.")
-    if not blender_ops.available():
-        raise RuntimeError("Falta Blender (Requisitos → Blender 4.2 portable).")
+    _missing(vtuber_requirements()["rig3d"], "crear el avatar 3D")
     mesh_path = resolve_input(ctx, params)
     mesh = load_mesh(mesh_path)
     height = float(params.get("height") or 1.6)
@@ -561,6 +557,202 @@ def vtuber(ctx, params: dict) -> None:
     exp = len(info["expressions"])
     ctx.progress(1.0, f"Listo: {out.name} · {info['bones']} huesos humanoides · {exp} expresiones · "
                       f"{info['hair_chains']} mechones con física" + ("" if guide.get("face") else " · sin cara"))
+
+
+# ----------------------------------------------------------- vtuber 2D
+def vtuber_character(ctx, params: dict) -> None:
+    """Crea con IA la imagen de un personaje para VTuber 2D (de frente, de pecho para arriba).
+    GPU: Animagine XL 4.0 si está descargado (o SDXL-Turbo). CPU: SD-Turbo. Varias opciones con count."""
+    prompt = (params.get("prompt") or "").strip()
+    if not prompt:
+        raise ValueError("Describe a tu personaje (pelo, ojos, ropa…)")
+    count = max(1, min(4, int(params.get("count") or 1)))
+    seed = int(params.get("seed", 1234))
+    model = params.get("model", "auto")  # auto · animagine · sdxl · cpu
+    gpu = use_gpu(params.get("engine", "auto")) and model != "cpu"
+    if model in ("animagine", "sdxl") and not gpu:
+        name = "Animagine XL 4.0" if model == "animagine" else "SDXL-Turbo"
+        raise RuntimeError(f"{name} necesita una GPU NVIDIA y esta PC no tiene. Elige «SD-Turbo (sin GPU)» o "
+                           "«Automático» en «IA para dibujar», o créalo en la PC con la RTX.")
+    if gpu:
+        from . import gpu_models as gm
+
+        if model == "animagine" and not gm.anime_ready():
+            raise RuntimeError("Para dibujar con Animagine XL 4.0 falta descargar en Requisitos: "
+                               "«VTuber — Animagine XL 4.0»")
+        if model == "sdxl" or (model == "auto" and not gm.anime_ready()):
+            how = "SDXL-Turbo"
+        else:
+            how = "Animagine XL 4.0"
+        make = lambda p, o, seed: gm.vtuber_image(p, o, seed=seed, model=model)  # noqa: E731
+    else:
+        from . import cpu_models as cm
+
+        _missing(vtuber_requirements()["draw"], "dibujar el personaje sin GPU (o sube tu propia imagen)")
+        how, make = "SD-Turbo en CPU", cm.vtuber_image
+    for i in range(count):
+        ctx.progress(0.05 + 0.9 * i / count, f"Dibujando opción {i + 1} de {count} ({how})")
+        out = make(prompt, ctx.dir / f"personaje_{i + 1}.png", seed=seed + i)
+        ctx.add_output(f"image_{i + 1}" if i else "image", out)
+    if gpu:
+        gm.unload_all()
+    else:
+        cm.unload_all()
+    ctx.progress(1.0, f"Listo: {count} opción(es) con {how}. Elige una y pulsa «Convertir en VTuber 2D»")
+
+
+def vtuber_psd(ctx, params: dict) -> None:
+    """PSD por capas de un VTuber 2D ya creado (params.job = id del trabajo vtuber2d)."""
+    from .vtuber_psd import export_psd
+
+    rig = config.JOBS_DIR / str(params.get("job", "")) / "vtuber2d" / "rig.json"
+    if not rig.exists():
+        raise ValueError("No encuentro ese VTuber 2D. Elige uno de «Mis VTubers».")
+    ctx.progress(0.3, "Creando el PSD por capas")
+    ctx.add_output("psd", export_psd(rig, ctx.dir / "vtuber_capas.psd"))
+    ctx.progress(1.0, "Listo: PSD por capas (face, eyewhite, irides, eyelash, eyebrow, mouth, front hair, body)")
+
+
+def vtuber2d(ctx, params: dict) -> None:
+    """Una imagen de frente -> modelo VTuber 2D por capas (parts/*.png + rig.json) para el visor
+    vtuber2d.html. Corre en CPU o GPU (rembg, MediaPipe y LaMa con ONNX)."""
+    from . import inpaint as INP
+    from . import vtuber_layers as V2
+
+    _missing(vtuber_requirements()["layers"], "convertir la imagen en VTuber 2D")
+    img = resolve_input(ctx, params)
+    rig = V2.build(img, ctx.dir / "vtuber2d", progress=lambda f, m: ctx.progress(0.02 + 0.95 * f, m))
+    ctx.add_output("rig", ctx.dir / "vtuber2d" / "rig.json")
+    ctx.add_output("preview", ctx.dir / "vtuber2d" / "preview.png")
+    ctx.job.params["_vtuber2d"] = {"parts": [p["id"] for p in rig["parts"]], "lama": INP.ready(),
+                                   "brows": len(rig["brows"])}
+    try:  # PSD por capas con nombres estándar, para Live2D Cubism Editor o para generar el .moc3
+        from .vtuber_psd import export_psd
+
+        ctx.add_output("psd", export_psd(ctx.dir / "vtuber2d" / "rig.json", ctx.dir / "vtuber_capas.psd"))
+    except ImportError:
+        pass
+    fill = "LaMa" if INP.ready() else "relleno básico (descarga «Relleno con IA (LaMa)» para mejor calidad)"
+    ctx.progress(1.0, f"Listo: {len(rig['parts'])} capas · relleno con {fill}")
+
+
+# -------------------------------------------------------- VTuber: qué falta
+def vtuber_requirements() -> dict:
+    """Qué hace falta para cada forma de crear un VTuber en ESTE servidor, con el nombre que tiene en
+    Requisitos. Lo usa la app para explicar por qué un botón no funciona antes de pulsarlo."""
+    from . import character_parts as CP
+    from . import inpaint as INP
+    from . import vtuber_layers as V2
+
+    gpu = gpu_info().get("cuda", False) and config.BACKEND_MODE != "mock"
+    try:
+        from . import cpu_models as cm
+
+        cpu_engine, triposr, turbo = cm.available(), cm.weights_ready(), cm.turbo_ready()
+    except Exception:  # noqa: BLE001
+        cpu_engine = triposr = turbo = False
+    gm_ok = sdxl = anime = hy = False
+    if gpu:
+        from . import gpu_models as gm
+
+        sdxl = (config.MODELS_DIR / "stabilityai" / "sdxl-turbo" / "model_index.json").exists()
+        anime = gm.anime_ready()
+        hy = (config.MODELS_DIR / "tencent" / "Hunyuan3D-2.1").exists()
+        gm_ok = True
+    try:
+        import mediapipe  # noqa: F401
+        mp_ok = True
+    except ImportError:
+        mp_ok = False
+    try:
+        import sounddevice  # noqa: F401
+        mic_ok = True
+    except ImportError:
+        mic_ok = False
+
+    def item(ok, name, why, need=True):
+        return {"ok": bool(ok), "name": name, "why": why, "required": need}
+
+    draw = ([item(sdxl or anime, "SDXL-Turbo — texto a imagen", "dibujar tu personaje con la GPU"),
+             item(anime, "VTuber — Animagine XL 4.0", "dibujos anime de más calidad (opcional)", False)]
+            if gm_ok else
+            [item(cpu_engine, "Motor de IA sin GPU (CPU, lento)", "dibujar tu personaje sin GPU"),
+             item(turbo, "SD-Turbo — texto a imagen en CPU", "dibujar tu personaje sin GPU")])
+    shape = ([item(hy, "Hunyuan3D 2.1 — forma (calidad)", "crear el cuerpo 3D con la GPU")] if gm_ok else
+             [item(cpu_engine, "Motor de IA sin GPU (CPU, lento)", "crear el cuerpo 3D sin GPU"),
+              item(triposr, "TripoSR — imagen a 3D en CPU", "crear el cuerpo 3D sin GPU")])
+    return {
+        "gpu": bool(gpu),
+        "layers": [item(mp_ok and V2.landmarker_path().exists(), "VTuber — puntos de la cara (MediaPipe)",
+                        "encontrar ojos, cejas y boca"),
+                   item(INP.ready(), "VTuber — relleno con IA (LaMa)", "rellenar lo que queda tapado (sin él, "
+                        "se usa un relleno básico)", False)],
+        "draw": draw,
+        "rig3d": [item(CP.ready(), "Partes de personaje — análisis de cuerpo", "saber dónde está cada parte"),
+                  item((config.MODELS_DIR / CP.POSE_FILE).exists(), "Partes de personaje — esqueleto (DWPose)",
+                       "poner los huesos en su sitio"),
+                  item(blender_ops.available(), "Blender 4.2 LTS (portable)", "armar el esqueleto y las expresiones")],
+        "shape": shape,
+        "live": [item(mp_ok and V2.landmarker_path().exists(), "VTuber — puntos de la cara (MediaPipe)",
+                      "seguir tu cara con la cámara"),
+                 item(mic_ok, "Motor de IA (vuelve a instalarlo para añadir el micrófono)",
+                      "mover la boca con tu voz", False)],
+    }
+
+
+def _missing(items: list, what: str) -> None:
+    falta = [i["name"] for i in items if i["required"] and not i["ok"]]
+    if falta:
+        raise RuntimeError(f"Para {what} falta descargar en Requisitos: " + " · ".join(f"«{n}»" for n in falta))
+
+
+class _Part:
+    """Reparte el progreso de un trabajo de varios pasos: cada paso va de a a b."""
+
+    def __init__(self, ctx, a: float, b: float):
+        self._ctx, self._a, self._b = ctx, a, b
+
+    def __getattr__(self, name):
+        return getattr(self._ctx, name)
+
+    def progress(self, value: float, message: str = "") -> None:
+        self._ctx.progress(self._a + (self._b - self._a) * max(0.0, min(1.0, value)), message)
+
+
+def vtuber3d(ctx, params: dict) -> None:
+    """Avatar VTuber 3D (.vrm) de principio a fin: descripción o imagen de cuerpo entero -> modelo 3D en
+    pose T -> esqueleto, física del pelo y expresiones. GPU (Hunyuan3D) o CPU (TripoSR, más simple)."""
+    req = vtuber_requirements()
+    _missing(req["rig3d"], "crear el avatar 3D")
+    prompt = (params.get("prompt") or "").strip()
+    if params.get("from_mesh"):  # el modelo 3D actual (del historial o abierto del disco)
+        mesh = resolve_input(ctx, params)
+        if mesh.suffix.lower() in (".glb", ".vrm"):
+            shutil.copy(mesh, ctx.dir / "model.glb")
+        else:
+            save_glb(load_mesh(mesh), ctx.dir / "model.glb")
+    else:
+        _missing(req["shape"], "crear el cuerpo 3D")
+        if not params.get("input"):
+            if not prompt:
+                raise ValueError("Describe a tu personaje o sube una imagen de cuerpo entero.")
+            _missing(req["draw"], "dibujar el personaje")
+        step = _Part(ctx, 0.0, 0.6)
+        shape = params.get("shape", "auto")  # auto · hunyuan21 · hunyuan2mini · sf3d · triposr
+        if shape not in ("auto", "triposr") and not req["gpu"]:
+            names = {"hunyuan21": "Hunyuan3D 2.1", "hunyuan2mini": "Hunyuan3D 2 mini", "sf3d": "Stable Fast 3D"}
+            raise RuntimeError(f"{names.get(shape, shape)} necesita una GPU NVIDIA y esta PC no tiene. Elige "
+                               "«TripoSR (sin GPU)» o «Automático» en «IA para el 3D», o créalo en la PC con la RTX.")
+        cpu = shape == "triposr" or not req["gpu"]
+        if params.get("input"):
+            image_to_3d(step, {"input": params["input"], "engine": "triposr" if cpu else shape})
+        else:
+            text_to_3d(step, {"prompt": prompt + ", anime style vtuber", "t_pose": True,
+                              "engine": "triposr" if cpu else "auto",
+                              "shape_engine": shape,
+                              "seed": int(params.get("seed", 1234))})
+    rig = {k: v for k, v in params.items() if k in ("height", "title", "author", "commercial", "hair_chains")}
+    vtuber(_Part(ctx, 0.6, 1.0), {**rig, "input": "model.glb"})
 
 
 # -------------------------------------------------------------------- rig
@@ -805,7 +997,7 @@ def import_model(ctx, params: dict) -> None:
     """Convierte un modelo del disco (GLB/OBJ/FBX/PLY) a GLB para verlo y encadenarlo."""
     src = resolve_input(ctx, params)
     out = ctx.dir / "model.glb"
-    if src.suffix.lower() == ".glb":
+    if src.suffix.lower() in (".glb", ".vrm"):  # un .vrm es un GLB con la extensión VRM: se guarda igual
         shutil.copy(src, out)
     elif src.suffix.lower() == ".fbx":
         ctx.progress(0.3, "Convirtiendo FBX con Blender")
@@ -1050,6 +1242,10 @@ RUNNERS = {
     "parts": separate_parts,
     "rig": rig,
     "vtuber": vtuber,
+    "vtuber2d": vtuber2d,
+    "vtuber_character": vtuber_character,
+    "vtuber3d": vtuber3d,
+    "vtuber_psd": vtuber_psd,
     "export": export,
     "print3d": print3d,
     "uv": smart_uv,

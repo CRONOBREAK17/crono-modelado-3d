@@ -333,6 +333,35 @@ def text_to_image(prompt: str, out_path: Path, seed: int = 1234) -> Path:
     return out_path
 
 
+def vtuber_image(prompt: str, out_path: Path, seed: int = 1234) -> Path:
+    """Personaje anime de frente para VTuber 2D con SD-Turbo en CPU (2 pasos, 512 px)."""
+    import torch
+
+    _env()
+    _threads()
+    if "turbo" not in _CACHE:
+        from diffusers import AutoPipelineForText2Image  # type: ignore
+
+        _CACHE.clear()
+        pipe = AutoPipelineForText2Image.from_pretrained(_local(TURBO_REPO, "model_index.json"), torch_dtype=torch.float32, variant="fp16")
+        pipe.set_progress_bar_config(disable=True)
+        _CACHE["turbo"] = pipe
+    full = (f"anime girl vtuber, {prompt}, upper body portrait, front view, facing viewer, looking at viewer, "
+            "full head visible with space above the head, symmetrical face, both eyes visible, mouth closed, "
+            "plain white background, clean bold lineart, flat colors, vivid colors, anime style")
+    g = torch.Generator("cpu").manual_seed(seed)
+    # 4 pasos y vertical: líneas limpias y colores planos (1 paso salía gris y abocetado). Luego se amplía a
+    # 1280 px con Lanczos y enfoque: con dibujo plano queda nítido y tarda un instante (Real-ESRGAN en CPU
+    # tardaba ~6 min).
+    img = _CACHE["turbo"](prompt=full, num_inference_steps=4, guidance_scale=0.0, width=512, height=640,
+                          generator=g).images[0]
+    from .texture_up import upscale_cpu
+
+    img = upscale_cpu(img, 1280)
+    img.save(out_path)
+    return out_path
+
+
 def image_to_image(prompt: str, init, out_path: Path, strength: float = 0.75, seed: int = 1234) -> Path:
     """SD-Turbo imagen a imagen en CPU (512 px, 2 pasos): repinta init según el texto."""
     import torch

@@ -226,6 +226,53 @@ def text_to_image(prompt: str, out_path: Path, seed: int = 1234) -> Path:
     return out_path
 
 
+ANIME_REPO = "cagliostrolab/animagine-xl-4.0"
+VTUBER_POS = ("1girl, solo, upper body, looking at viewer, facing viewer, front view, symmetrical, "
+              "both eyes visible, mouth closed, hair not covering eyes, simple white background, "
+              "masterpiece, high score, great score, absurdres")
+VTUBER_NEG = ("lowres, bad anatomy, bad hands, text, error, missing fingers, cropped, worst quality, "
+              "low quality, low score, bad score, average score, signature, watermark, username, blurry, "
+              "profile, side view, from side, closed eyes, hand on face, hat covering face")
+
+
+def anime_ready() -> bool:
+    return (config.MODELS_DIR / ANIME_REPO / "model_index.json").exists()
+
+
+def vtuber_image(prompt: str, out_path: Path, seed: int = 1234, model: str = "auto") -> Path:
+    """Personaje para VTuber 2D: de frente, de pecho para arriba, fondo blanco.
+    model: «animagine» (Animagine XL 4.0, anime, 28 pasos), «sdxl» (SDXL-Turbo, 4 pasos) o «auto»
+    (Animagine si está descargado; si no, SDXL-Turbo)."""
+    import torch  # type: ignore
+
+    g = torch.Generator(device="cuda").manual_seed(seed)
+    if model == "animagine" or (model == "auto" and anime_ready()):
+        def load():
+            from diffusers import StableDiffusionXLPipeline  # type: ignore
+
+            pipe = StableDiffusionXLPipeline.from_pretrained(str(config.MODELS_DIR / ANIME_REPO),
+                                                             torch_dtype=torch.float16, use_safetensors=True)
+            pipe.enable_vae_slicing()
+            return pipe.to("cuda")
+
+        pipe = _get("animagine", load)
+        img = pipe(prompt=f"{prompt}, {VTUBER_POS}", negative_prompt=VTUBER_NEG, num_inference_steps=28,
+                   guidance_scale=5.0, width=896, height=1152, generator=g).images[0]
+    else:
+        def load():
+            from diffusers import AutoPipelineForText2Image  # type: ignore
+
+            pipe = AutoPipelineForText2Image.from_pretrained(
+                config.local_model("stabilityai/sdxl-turbo"), torch_dtype=torch.float16, variant="fp16")
+            return pipe.to("cuda")
+
+        pipe = _get("sdxl_turbo", load)
+        img = pipe(prompt=f"anime style, {prompt}, {VTUBER_POS}", num_inference_steps=4, guidance_scale=0.0,
+                   width=768, height=768, generator=g).images[0]
+    img.save(out_path)
+    return out_path
+
+
 def image_to_image(prompt: str, init, out_path: Path, strength: float = 0.75, seed: int = 1234) -> Path:
     """SDXL-Turbo imagen a imagen: repinta init según el texto sin perder la silueta."""
     import torch  # type: ignore
