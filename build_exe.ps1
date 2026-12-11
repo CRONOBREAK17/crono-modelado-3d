@@ -55,11 +55,8 @@ function Restore-Kept {
     --exclude-module torch `
     --exclude-module pytest `
     run_app.py
-if ($LASTEXITCODE -ne 0) {
-    if (Test-Path $Keep) { New-Item -ItemType Directory -Force $Dist | Out-Null; Move-Item $Keep $UserData }
-    throw "PyInstaller falló"
-}
-if (Test-Path $Keep) { Move-Item $Keep $UserData }
+if ($LASTEXITCODE -ne 0) { Restore-Kept; throw "PyInstaller falló" }
+Restore-Kept
 
 # Archivos que van junto al exe: el visor, el código del servidor (lo usa el
 # motor de IA cuando se instala) y los scripts de instalación.
@@ -69,7 +66,7 @@ robocopy server "$Dist\server" /E /XD __pycache__ /NFL /NDL /NJH /NJS | Out-Null
 robocopy third_party "$Dist\third_party" /E /XD __pycache__ /NFL /NDL /NJH /NJS | Out-Null
 foreach ($f in "setup_gpu.ps1", "setup_unirig.ps1", "setup_cpu.ps1", "install_base.ps1", "requirements-server.txt", "README.md") { Copy-Item -Force $f $Dist }
 foreach ($d in $Linked) {
-    if (Test-Path $d) { New-Item -ItemType Junction -Path (Join-Path $Dist $d) -Target (Resolve-Path $d) | Out-Null }
+    if ((Test-Path $d) -and -not (Test-Path (Join-Path $Dist $d))) { New-Item -ItemType Junction -Path (Join-Path $Dist $d) -Target (Resolve-Path $d) | Out-Null }
 }
 Write-Host "Listo: $Dist\$Name.exe" -ForegroundColor Green
 
